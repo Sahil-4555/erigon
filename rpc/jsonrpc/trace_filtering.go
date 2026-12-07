@@ -469,7 +469,7 @@ func (api *TraceAPIImpl) filterV3(ctx context.Context, dbtx kv.TemporalTx, fromB
 	first := true
 	// One budget bounds what the request holds at once: the traces of the transaction being traced and, where the
 	// answer is held until it is complete, every trace already written.
-	budget := newTraceBudget(api.traceLimit)
+	budget := newTraceBudget(ctx, api.traceLimit)
 	buffered := rpc.AnswerBuffered(ctx)
 	var written int64
 	// exportTrace returns done=true once count traces were exported: the array
@@ -970,7 +970,7 @@ func (api *TraceAPIImpl) doCallBlockParallel(
 	defer cancel()
 
 	results := make([]*TraceCallResult, len(txns))
-	budget := newTraceBudget(api.traceLimit)
+	budget := newTraceBudget(ctx, api.traceLimit)
 
 	replay, err := replayTxnsParallel(ctx, api.kv, dbtx, header.Number.Uint64(), baseTxNum, len(txns), replayWorkerCount(runtime.GOMAXPROCS(0), len(txns)), len(txns), func(_ context.Context, workerTx kv.TemporalTx) (func(int) error, error) {
 		// blockCtx captures workerTx in its GetHash closure, so it cannot

@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/erigontech/erigon/common/log/v3"
@@ -225,6 +226,9 @@ func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 	if buf.Len() == 0 {
 		return nil
 	}
+	if held := HeldAnswers(cp.ctx); held != nil {
+		held.Add(int64(buf.Len()))
+	}
 	return buf.Bytes()
 }
 
@@ -255,7 +259,7 @@ func (h *handler) handleBatch(msgs []*jsonrpcMessage, done func()) {
 
 	// Calls may block indefinitely, so they go to a goroutine unless the caller waits anyway:
 	h.startCallProc(func(cp *callProc) {
-		cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, true)
+		cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, new(atomic.Int64))
 		// Answers go to their request's slot, because the reply order must match the request order.
 		answersWithNils := make([][]byte, len(calls))
 		if hasInOrderCall(calls) {
@@ -355,7 +359,7 @@ func (h *handler) handleMsg(msg *jsonrpcMessage, stream *jsonstream.Stream, done
 	}
 	h.startCallProc(func(cp *callProc) {
 		if stream == nil {
-			cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, true)
+			cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, (*atomic.Int64)(nil))
 			h.answerBuffered(cp, msg)
 		} else {
 			h.answerInto(cp, msg, stream)

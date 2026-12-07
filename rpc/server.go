@@ -274,12 +274,21 @@ func PeerInfoFromContext(ctx context.Context) PeerInfo {
 	return info
 }
 
+// bufferedAnswerKey marks a call whose answer is held in memory until it is complete. Its value is the *atomic.Int64
+// of HeldAnswers: a counter shared by the calls of a batch, or nil for a call answered alone.
 type bufferedAnswerKey struct{}
 
 // AnswerBuffered reports whether the answer of the call is held in memory until it is complete: in a batch, over
 // WebSocket or IPC, in process, or over HTTP with streaming off. A single HTTP call with streaming on writes its answer
 // through to the client instead.
 func AnswerBuffered(ctx context.Context) bool {
-	buffered, _ := ctx.Value(bufferedAnswerKey{}).(bool)
+	_, buffered := ctx.Value(bufferedAnswerKey{}).(*atomic.Int64)
 	return buffered
+}
+
+// HeldAnswers returns the bytes of the answers that the call's batch already holds, or nil when the call is not part of
+// a batch. A batch is written after its last call, so it holds every answer until then.
+func HeldAnswers(ctx context.Context) *atomic.Int64 {
+	held, _ := ctx.Value(bufferedAnswerKey{}).(*atomic.Int64)
+	return held
 }

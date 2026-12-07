@@ -324,6 +324,7 @@ Flags for configuring various RPC servers and their behavior. See [Interacting w
   * Default: `1073741824` (1 GiB)
   * Set to `0` for no limit.
   * The traces of a block grow with its gas: raise the limit to trace large blocks with `vmTrace`.
+  * A batch is answered after its last request, so a request in it also counts the answers the batch already holds.
 * `--rpc.allow-unprotected-txs`: Allows unprotected transactions via RPC.
   * Default: `false`
 * `--rpc.gethcompat`: Enables Geth-compatible storage iteration order for `debug_storageRangeAt` (results sorted by keccak256 hash). Disabled by default for performance.

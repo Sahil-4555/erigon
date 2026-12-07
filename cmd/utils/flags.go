@@ -457,7 +457,7 @@ var (
 	}
 	RpcTraceLimit = cli.IntFlag{
 		Name:  "rpc.trace.limit",
-		Usage: "Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; a request past it gets an error. A block's traces grow with its gas. 0 = no limit",
+		Usage: "Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; in a batch, the answers already held count too; a request past it gets an error. A block's traces grow with its gas. 0 = no limit",
 		Value: rpccfg.DefaultTraceLimit,
 	}
 	HTTPTraceFlag = cli.BoolFlag{

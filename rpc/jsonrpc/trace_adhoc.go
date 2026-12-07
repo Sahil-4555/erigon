@@ -350,26 +350,38 @@ const vmTraceOpSize = 120
 // vmTraceOpSize for every vmTrace operation, and the hex of every input, output, code, memory copy, stack value and
 // storage write they keep. Many cheap calls can pass the same large memory area, return into the same large window or
 // run the same large code, so gas does not bound these copies. The transactions of a block can be traced in parallel,
-// so their tracers share it. A nil budget has no limit.
+// so their tracers share it. A request in a batch also counts the answers the batch already holds. A nil budget has no
+// limit.
 type traceBudget struct {
 	used  atomic.Int64
 	limit int64
+	held  *atomic.Int64 // Bytes of the answers the request's batch already holds (rpc.HeldAnswers); nil outside a batch
 }
 
-// newTraceBudget returns a budget of limit bytes, or nil when limit is 0.
-func newTraceBudget(limit int) *traceBudget {
+// newTraceBudget returns a budget of limit bytes for the request of ctx, or nil when limit is 0.
+func newTraceBudget(ctx context.Context, limit int) *traceBudget {
 	if limit <= 0 {
 		return nil
 	}
-	return &traceBudget{limit: int64(limit)}
+	return &traceBudget{limit: int64(limit), held: rpc.HeldAnswers(ctx)}
 }
 
 // reserve adds the n bytes a trace is about to keep and reports whether the request still fits within the limit.
 // Once it fails, it fails for every later call.
-func (b *traceBudget) reserve(n int) bool { return b == nil || b.used.Add(int64(n)) <= b.limit }
+func (b *traceBudget) reserve(n int) bool {
+	return b == nil || b.used.Add(int64(n))+b.heldBytes() <= b.limit
+}
 
-// exceeded reports whether a reserve has failed.
-func (b *traceBudget) exceeded() bool { return b != nil && b.used.Load() > b.limit }
+// exceeded reports whether the request is over the limit; once it is, it stays over.
+func (b *traceBudget) exceeded() bool { return b != nil && b.used.Load()+b.heldBytes() > b.limit }
+
+// heldBytes returns the bytes of the answers the request's batch already holds.
+func (b *traceBudget) heldBytes() int64 {
+	if b.held == nil {
+		return 0
+	}
+	return b.held.Load()
+}
 
 // err is the answer to a request whose budget is exceeded.
 func (b *traceBudget) err() error {
@@ -1524,7 +1536,7 @@ func (api *TraceAPIImpl) Call(ctx context.Context, args TraceCallParam, traceTyp
 		return nil, err
 	}
 	ot.compat = api.compatibility
-	ot.budget = newTraceBudget(api.traceLimit)
+	ot.budget = newTraceBudget(ctx, api.traceLimit)
 	vmConfig := vm.Config{NoBaseFee: true}
 	if traceTypeTrace || traceTypeVmTrace {
 		ot.r = traceResult
@@ -1800,7 +1812,7 @@ func (api *TraceAPIImpl) doCallBlock(ctx context.Context, dbtx kv.Tx, stateReade
 	}
 	var tracer *tracers.Tracer
 	var tracingHooks *tracing.Hooks
-	budget := newTraceBudget(api.traceLimit)
+	budget := newTraceBudget(ctx, api.traceLimit)
 
 	for txIndex, msg := range msgs {
 		if isHistoricalStateReader && advanceTxNum {
@@ -1965,7 +1977,7 @@ func (api *TraceAPIImpl) doCall(ctx context.Context, dbtx kv.Tx, stateReader sta
 
 	traceResult := &TraceCallResult{Trace: []*ParityTrace{}, TransactionHash: args.txHash}
 	vmConfig := vm.Config{}
-	budget := newTraceBudget(api.traceLimit)
+	budget := newTraceBudget(ctx, api.traceLimit)
 	if traceTypeTrace || traceTypeVmTrace {
 		var ot OeTracer
 		ot.config = oeConfig
@@ -2195,7 +2207,7 @@ func (api *TraceAPIImpl) RawTransaction(ctx context.Context, encodedTx hexutil.B
 		return nil, err
 	}
 	ot.compat = api.compatibility
-	ot.budget = newTraceBudget(api.traceLimit)
+	ot.budget = newTraceBudget(ctx, api.traceLimit)
 	vmConfig := vm.Config{}
 	if traceTypeTrace || traceTypeVmTrace {
 		ot.r = traceResult

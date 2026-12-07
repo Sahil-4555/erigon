@@ -2722,6 +2722,7 @@ Flags for configuring various RPC servers and their behavior. See [Interacting w
   - Default: `1073741824` (1 GiB)
   - Set to `0` for no limit.
   - The traces of a block grow with its gas: raise the limit to trace large blocks with `vmTrace`.
+  - A batch is answered after its last request, so a request in it also counts the answers the batch already holds.
 
 - `--rpc.allow-unprotected-txs`: Allows unprotected transactions via RPC.
 
@@ -4922,7 +4923,7 @@ Flags:
       --rpc.subscription.filters.maxtxs int         Maximum number of transactions to store per subscription.
       --rpc.subscription.filters.timeout duration   Timeout before idle filters are evicted. Defaults to 5m; set to 0 to disable eviction. (default 5m0s)
       --rpc.subscription.limit int                  Maximum number of concurrent subscriptions per connection (WebSocket, IPC). 0 = unlimited (default 1024)
-      --rpc.trace.limit int                         Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; a request past it gets an error. A block's traces grow with its gas. 0 = no limit (default 1073741824)
+      --rpc.trace.limit int                         Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; in a batch, the answers already held count too; a request past it gets an error. A block's traces grow with its gas. 0 = no limit (default 1073741824)
       --rpc.txfeecap float                          Sets a cap on transaction fee (in ether) that can be sent via the RPC APIs (0 = no cap) (default 1)
       --socket.enabled                              Enable IPC server
       --socket.url string                           IPC server listening url. prefix supported are tcp, unix (default "unix:///var/run/erigon.sock")
@@ -7007,7 +7008,7 @@ A failure inside the EVM, such as a revert or an out-of-gas halt, is reported in
 | `--rpc.gascap` | `50000000` | Gas limit of `trace_call` and `trace_callMany` calls without `gas`; larger supplied limits are reduced to it. A `trace_rawTransaction` transaction above it is rejected (`-38026`). |
 | `--rpc.evmtimeout` | `5m` | Time limit of an execution. `trace_call` and `trace_rawTransaction` abort the EVM (`execution aborted (timeout = …)`). `trace_callMany` and the replay methods check it between transactions. |
 | `--rpc.blockrange.limit` | `1000` | Maximum `toBlock - fromBlock` of a `trace_filter` range; `0` means no limit. |
-| `--rpc.trace.limit` | `1073741824` (1 GiB) | Bytes of traces one request may hold in memory, counted about as they encode: call frames with their input, output and code, and `vmTrace` operations with their memory, stack and storage values. A request that passes it fails with `-38026`. A `trace_filter` sent as a single HTTP request writes each transaction's traces as it goes, so only the transaction being traced counts; if it passes the limit, the traces already sent are followed by the error. `0` means no limit. |
+| `--rpc.trace.limit` | `1073741824` (1 GiB) | Bytes of traces one request may hold in memory, counted about as they encode: call frames with their input, output and code, and `vmTrace` operations with their memory, stack and storage values. A request that passes it fails with `-38026`. A `trace_filter` sent as a single HTTP request writes each transaction's traces as it goes, so only the transaction being traced counts; if it passes the limit, the traces already sent are followed by the error. A batch is answered after its last request, so a request in it also counts the answers the batch already holds. `0` means no limit. |
 | `--trace.compat` | `false` | Bug-for-bug compatibility with OpenEthereum: the error of a root `create` frame is not reported, and `vmTrace` operations have no `op` member. |
 
 ## JSON-RPC methods

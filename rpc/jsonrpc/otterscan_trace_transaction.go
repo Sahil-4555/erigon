@@ -39,7 +39,7 @@ func (api *OtterscanAPIImpl) TraceTransaction(ctx context.Context, hash common.H
 	defer tx.Rollback()
 
 	tracer := NewTransactionTracer(ctx)
-	tracer.budget = newTraceBudget(api.traceLimit)
+	tracer.budget = newTraceBudget(ctx, api.traceLimit)
 	if _, err := api.runTracer(ctx, tx, hash, &tracers.Tracer{
 		Hooks: tracer.TracingHooks(),
 	}); err != nil {

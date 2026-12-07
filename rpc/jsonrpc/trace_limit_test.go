@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/holiman/uint256"
@@ -103,7 +104,7 @@ func TestOeTracerKeepsNothingPastLimit(t *testing.T) {
 // address.
 func TestOeTracerCountsDeepFrames(t *testing.T) {
 	result := &TraceCallResult{Trace: []*ParityTrace{}}
-	ot := &OeTracer{r: result, budget: newTraceBudget(testTraceLimit), traceAddr: []int{}}
+	ot := &OeTracer{r: result, budget: newTraceBudget(context.Background(), testTraceLimit), traceAddr: []int{}}
 	_, _, err := runtime.Execute(deepCalls(50), traceLimitWord(64), &runtime.Config{
 		GasLimit:  10_000_000,
 		EVMConfig: vm.Config{Tracer: ot.Tracer().Hooks},
@@ -120,7 +121,7 @@ func TestOeTracerCountsDeepFrames(t *testing.T) {
 // Once a frame of a frame transaction goes over the limit, the next frames add no operation to the vmTrace root.
 func TestOeTracerFrameTransactionPastLimit(t *testing.T) {
 	result := &TraceCallResult{VmTrace: &VmTrace{Ops: []*VmTraceOp{}}}
-	ot := &OeTracer{r: result, budget: newTraceBudget(testTraceLimit)}
+	ot := &OeTracer{r: result, budget: newTraceBudget(context.Background(), testTraceLimit)}
 	hooks := ot.Tracer().Hooks
 	hooks.OnTxStart(&tracing.VMContext{Rules: &chain.Rules{}}, &types.FrameTransaction{}, accounts.ZeroAddress)
 	hooks.EmitEnter(0, byte(vm.CALL), accounts.ZeroAddress, accounts.ZeroAddress, false, nil, mdgas.MdGas{}, uint256.Int{}, nil)
@@ -137,7 +138,7 @@ func TestOeTracerOpcodesPastLimitAllocateNothing(t *testing.T) {
 	if race.Enabled {
 		t.Skip("the race detector allocates")
 	}
-	ot := &OeTracer{r: &TraceCallResult{VmTrace: &VmTrace{}}, budget: newTraceBudget(testTraceLimit)}
+	ot := &OeTracer{r: &TraceCallResult{VmTrace: &VmTrace{}}, budget: newTraceBudget(context.Background(), testTraceLimit)}
 	ot.lastVmOp, ot.lastOp = &VmTraceOp{Ex: &VmTraceEx{}}, vm.PUSH1
 	ot.budget.used.Store(testTraceLimit + 1)
 	scope := &vmTraceOpContext{stack: []uint256.Int{*uint256.NewInt(1)}, code: []byte{byte(vm.STOP)}}
@@ -252,18 +253,19 @@ func TestTraceMethodsLimitTraceSize(t *testing.T) {
 
 // trace_filter writes each transaction's traces as soon as they are traced. Where the answer streams to the client
 // (one HTTP call), only the transaction being traced counts; where the answer is held until it is complete (over
-// WebSocket, in process as over IPC, or in a batch), the traces already written count too.
-func TestTraceFilterLimitHeldAnswer(t *testing.T) {
+// WebSocket, in process as over IPC, or in a batch), the traces already written count too. A batch holds every answer
+// until its last call, so a call in it also counts the answers before it.
+func TestTraceLimitHeldAnswer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow test")
 	}
 	c := newTraceLimitChain(t)
 	const limit = 20 << 20
-	server := rpc.NewServer(50, false, false, false, log.New(), 100)
+	server := rpc.NewServer(1, false, false, false, log.New(), 100)
 	require.NoError(t, server.RegisterName("trace", newTraceLimitAPI(c.m, limit)))
 	block := rpc.BlockNumber(c.smallsBlock)
 	req := TraceFilterRequest{FromBlock: &block, ToBlock: &block}
-	limitErr := newTraceBudget(limit).err().Error()
+	limitErr := newTraceBudget(context.Background(), limit).err().Error()
 
 	var traces []json.RawMessage
 	err := rpc.DialInProc(server, log.New()).CallContext(t.Context(), &traces, "trace_filter", req)
@@ -286,6 +288,27 @@ func TestTraceFilterLimitHeldAnswer(t *testing.T) {
 	batch := []rpc.BatchElem{{Method: "trace_filter", Args: []any{req}, Result: &traces}}
 	require.NoError(t, client.BatchCallContext(t.Context(), batch))
 	require.EqualError(t, batch[0].Error, limitErr, "HTTP batch")
+
+	var first, second json.RawMessage
+	require.NoError(t, client.CallContext(t.Context(), &second, "trace_transaction", c.smalls[1]), "one HTTP call")
+	batch = []rpc.BatchElem{
+		{Method: "trace_transaction", Args: []any{c.smalls[0]}, Result: &first},
+		{Method: "trace_transaction", Args: []any{c.smalls[1]}, Result: &second},
+	}
+	require.NoError(t, client.BatchCallContext(t.Context(), batch))
+	require.NoError(t, batch[0].Error, "first call of a batch")
+	require.EqualError(t, batch[1].Error, limitErr, "second call of a batch")
+}
+
+// A request in a batch stops keeping traces once they and the answers the batch already holds pass the limit.
+func TestTraceBudgetCountsHeldAnswers(t *testing.T) {
+	held := new(atomic.Int64)
+	budget := &traceBudget{limit: 100, held: held}
+	require.True(t, budget.reserve(60))
+	held.Store(40)
+	require.False(t, budget.exceeded())
+	require.False(t, budget.reserve(1))
+	require.True(t, budget.exceeded())
 }
 
 // keptBytes counts a call frame as the tracer does: without the vmTrace, the frames and the output are all it counts.
@@ -304,7 +327,7 @@ const testTraceLimit = 128 << 20
 // requireTraceLimit checks that a request got the error of a budget of testTraceLimit bytes.
 func requireTraceLimit(t *testing.T, err error, msgAndArgs ...any) {
 	t.Helper()
-	require.Equal(t, newTraceBudget(testTraceLimit).err(), err, msgAndArgs...)
+	require.Equal(t, newTraceBudget(context.Background(), testTraceLimit).err(), err, msgAndArgs...)
 }
 
 // newTraceLimitAPI returns a trace API whose requests may hold limit bytes of traces.
@@ -315,7 +338,7 @@ func newTraceLimitAPI(m *execmoduletester.ExecModuleTester, limit int) *TraceAPI
 
 func newLimitedTransactionTracer() *TransactionTracer {
 	tracer := NewTransactionTracer(context.Background())
-	tracer.budget = newTraceBudget(testTraceLimit)
+	tracer.budget = newTraceBudget(context.Background(), testTraceLimit)
 	return tracer
 }
 
@@ -348,7 +371,7 @@ func traceAllSites(t *testing.T, used int64, vmTrace bool) (*TraceCallResult, *t
 	if vmTrace {
 		result.VmTrace = &VmTrace{Ops: []*VmTraceOp{}}
 	}
-	ot := &OeTracer{r: result, budget: newTraceBudget(testTraceLimit), traceAddr: []int{}}
+	ot := &OeTracer{r: result, budget: newTraceBudget(context.Background(), testTraceLimit), traceAddr: []int{}}
 	ot.budget.used.Store(used)
 	_, _, err := runtime.Execute(code.Bytes(), []byte{9, 9}, &runtime.Config{
 		GasLimit:  1_000_000,
@@ -413,6 +436,7 @@ type traceLimitChain struct {
 	inputs, windows common.Address
 	over            common.Hash
 	halves          []common.Hash
+	smalls          []common.Hash
 	overBlock       uint64
 	halvesBlock     uint64
 	smallsBlock     uint64
@@ -453,7 +477,7 @@ func newTraceLimitChain(t *testing.T) *traceLimitChain {
 	c.overBlock, over = mine(traceLimitOver)
 	c.over = over[0]
 	c.halvesBlock, c.halves = mine(traceLimitHalf, traceLimitHalf)
-	c.smallsBlock, _ = mine(traceLimitSmall, traceLimitSmall)
+	c.smallsBlock, c.smalls = mine(traceLimitSmall, traceLimitSmall)
 	mine()
 	return c
 }
