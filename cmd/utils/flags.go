@@ -460,6 +460,11 @@ var (
 		Usage: "Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; in a batch, the answers already held count too; a request past it gets an error. A block's traces grow with its gas. 0 = no limit",
 		Value: rpccfg.DefaultTraceLimit,
 	}
+	RpcTraceConcurrency = cli.IntFlag{
+		Name:  "rpc.trace.concurrency",
+		Usage: "Maximum number of trace_* and ots_traceTransaction requests traced at once, on every transport; the others wait. A request keeps its slot until its answer is sent, and the requests of a batch share one, so the traces held stay under this number times --rpc.trace.limit. Default scales as max(GOMAXPROCS-2, 2). 0 = no limit",
+		Value: rpccfg.DefaultTraceConcurrency(),
+	}
 	HTTPTraceFlag = cli.BoolFlag{
 		Name:  "http.trace",
 		Usage: "Print all HTTP requests to logs with INFO level",

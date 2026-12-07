@@ -96,6 +96,7 @@ type handler struct {
 type callProc struct {
 	ctx       context.Context
 	notifiers []*RemoteNotifier
+	held      heldTokens // the tokens of TakeUntilAnswered, given back once the message is answered
 }
 
 func HandleError(err error, stream *jsonstream.Stream) {
@@ -534,15 +535,24 @@ func (h *handler) startCallProc(fn func(*callProc), done func()) {
 	if h.inlineCalls {
 		// The caller owns the handler for this call only, and close cancels rootCtx.
 		defer done()
-		fn(&callProc{ctx: h.rootCtx})
+		runCallProc(h.rootCtx, fn)
 		return
 	}
 	h.callWG.Go(func() {
 		defer done()
 		ctx, cancel := context.WithCancel(h.rootCtx)
 		defer cancel()
-		fn(&callProc{ctx: ctx})
+		runCallProc(ctx, fn)
 	})
+}
+
+// runCallProc runs fn, which answers one message, and then gives back the tokens its calls took with
+// TakeUntilAnswered.
+func runCallProc(ctx context.Context, fn func(*callProc)) {
+	cp := &callProc{}
+	cp.ctx = context.WithValue(ctx, heldKey{}, &cp.held)
+	defer cp.held.release()
+	fn(cp)
 }
 
 // handleImmediate executes non-call messages. It returns false if the message is a

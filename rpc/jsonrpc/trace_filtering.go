@@ -72,6 +72,11 @@ type withdrawalBalanceDiff struct {
 // Transaction implements trace_transaction
 func (api *TraceAPIImpl) Transaction(ctx context.Context, txHash common.Hash, traceConfig *config.TraceConfig) (_ ParityTraces, err error) {
 	defer func() { err = wrapPrunedHistory(err) }()
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	tx, err := api.kv.BeginTemporalRo(ctx)
 	if err != nil {
 		return nil, err
@@ -183,6 +188,11 @@ func (api *TraceAPIImpl) Block(ctx context.Context, blockNr rpc.BlockNumber, tra
 	if err := rejectPendingNumber(blockNr); err != nil {
 		return nil, err
 	}
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	tx, err := api.kv.BeginTemporalRo(ctx)
 	if err != nil {
 		return nil, err
@@ -313,6 +323,11 @@ func (api *TraceAPIImpl) Filter(ctx context.Context, req TraceFilterRequest, tra
 			return err
 		}
 	}
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	dbtx, err1 := api.kv.BeginTemporalRo(ctx)
 	if err1 != nil {
 		return fmt.Errorf("traceFilter cannot open tx: %w", err1)

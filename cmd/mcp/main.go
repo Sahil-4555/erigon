@@ -271,6 +271,7 @@ func runDatadirMode(ctx context.Context, logger log.Logger, dataDir, privAPI, lo
 		TxPoolApiAddr:     privAPI, // inherit from private API, same as rpcdaemon
 		DBReadConcurrency: httpcfg.DefaultDBReadConcurrency(),
 		TraceLimit:        rpccfg.DefaultTraceLimit,
+		TraceConcurrency:  rpccfg.DefaultTraceConcurrency(),
 	}
 
 	db, backend, txPool, mining, stateCache, blockReader, engine, ff, err := rpcdaemoncli.RemoteServices(ctx, cfg, logger, rootCancel)

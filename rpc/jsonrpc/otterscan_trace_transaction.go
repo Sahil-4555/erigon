@@ -32,6 +32,11 @@ import (
 )
 
 func (api *OtterscanAPIImpl) TraceTransaction(ctx context.Context, hash common.Hash) ([]*TraceEntry, error) {
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	tx, err := api.db.BeginTemporalRo(ctx)
 	if err != nil {
 		return nil, err

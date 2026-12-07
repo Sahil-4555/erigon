@@ -20,6 +20,7 @@
 package rpccfg
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/erigontech/erigon/db/datadir"
@@ -75,6 +76,13 @@ type BaseApiConfig struct {
 	GetLogsMaxResults int
 	LogQueryLimit     int
 	TraceLimit        int // Bytes of traces one trace_* or ots_traceTransaction request may hold; 0 = no limit
+	TraceConcurrency  int // trace_* and ots_traceTransaction requests traced at once, the rest wait; 0 = no limit
+}
+
+// DefaultTraceConcurrency is the default number of trace_* and ots_traceTransaction requests traced at once: the
+// cores less two, at least two, as reth does.
+func DefaultTraceConcurrency() int {
+	return max(runtime.GOMAXPROCS(0)-2, 2)
 }
 
 // EthApiConfig defines the configurable parameters for EthAPI

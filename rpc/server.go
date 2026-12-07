@@ -23,6 +23,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -291,4 +293,49 @@ func AnswerBuffered(ctx context.Context) bool {
 func HeldAnswers(ctx context.Context) *atomic.Int64 {
 	held, _ := ctx.Value(bufferedAnswerKey{}).(*atomic.Int64)
 	return held
+}
+
+// heldKey carries the *heldTokens of the message being answered.
+type heldKey struct{}
+
+// heldTokens are the semaphore tokens the calls of one message took with TakeUntilAnswered.
+type heldTokens struct {
+	mu   sync.Mutex
+	sems []chan struct{}
+}
+
+// TakeUntilAnswered takes a token of sem for the message being answered, waiting while sem is full, and keeps it until
+// the message's answer is sent, so that the token also covers encoding the answer and writing it out. The calls of one
+// message, such as those of a batch, share one token. A call that answers no message, such as a direct Go call, gives
+// the token back with release; for a message release does nothing. A nil sem takes nothing. It fails only if ctx ends
+// first.
+func TakeUntilAnswered(ctx context.Context, sem chan struct{}) (release func(), err error) {
+	if sem == nil {
+		return func() {}, nil
+	}
+	held, _ := ctx.Value(heldKey{}).(*heldTokens)
+	if held != nil {
+		held.mu.Lock()
+		defer held.mu.Unlock()
+		if slices.Contains(held.sems, sem) {
+			return func() {}, nil
+		}
+	}
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if held == nil {
+		return func() { <-sem }, nil
+	}
+	held.sems = append(held.sems, sem)
+	return func() {}, nil
+}
+
+// release gives back the tokens of a message once its answer is sent.
+func (held *heldTokens) release() {
+	for _, sem := range held.sems {
+		<-sem
+	}
 }

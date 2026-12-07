@@ -501,6 +501,7 @@ func setEmbeddedRpcDaemon(ctx *cli.Command, cfg *nodecfg.Config, logger log.Logg
 		SubscriptionLimit:       ctx.Int(utils.RpcSubscriptionLimit.Name),
 		ReturnDataLimit:         ctx.Int(utils.RpcReturnDataLimit.Name),
 		TraceLimit:              ctx.Int(utils.RpcTraceLimit.Name),
+		TraceConcurrency:        ctx.Int(utils.RpcTraceConcurrency.Name),
 		AllowUnprotectedTxs:     ctx.Bool(utils.AllowUnprotectedTxs.Name),
 
 		OtsMaxPageSize: ctx.Uint64(utils.OtsSearchMaxCapFlag.Name),

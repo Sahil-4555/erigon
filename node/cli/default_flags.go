@@ -118,6 +118,7 @@ var DefaultFlags = []cli.Flag{
 	&utils.RpcSubscriptionLimit,
 	&utils.RpcReturnDataLimit,
 	&utils.RpcTraceLimit,
+	&utils.RpcTraceConcurrency,
 	&utils.AllowUnprotectedTxs,
 	&utils.RPCGlobalTxFeeCapFlag,
 	&utils.TxpoolApiAddrFlag,

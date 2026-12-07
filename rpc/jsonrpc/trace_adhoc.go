@@ -366,6 +366,14 @@ func newTraceBudget(ctx context.Context, limit int) *traceBudget {
 	return &traceBudget{limit: int64(limit), held: rpc.HeldAnswers(ctx)}
 }
 
+// acquireTraceSlot waits until fewer than --rpc.trace.concurrency trace requests run, then takes a slot for this
+// one; it fails only if ctx ends first. A request takes its slot before it opens the database and keeps it until its
+// answer is sent (rpc.TakeUntilAnswered), so the slots also bound the answers being encoded and written; the calls of a
+// batch share one slot. A direct Go call gives the slot back with release when it returns.
+func (api *BaseAPI) acquireTraceSlot(ctx context.Context) (release func(), err error) {
+	return rpc.TakeUntilAnswered(ctx, api.traceSlots)
+}
+
 // reserve adds the n bytes a trace is about to keep and reports whether the request still fits within the limit.
 // Once it fails, it fails for every later call.
 func (b *traceBudget) reserve(n int) bool {
@@ -1298,6 +1306,11 @@ func parseTraceTypes(traceTypes []string) (trace, stateDiff, vmTrace bool, err e
 
 func (api *TraceAPIImpl) ReplayTransaction(ctx context.Context, txHash common.Hash, traceTypes []string, traceConfig *config.TraceConfig) (_ *TraceCallResult, err error) {
 	defer func() { err = wrapPrunedHistory(err) }()
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	tx, err := api.kv.BeginTemporalRo(ctx)
 	if err != nil {
 		return nil, err
@@ -1348,6 +1361,11 @@ func (api *TraceAPIImpl) ReplayBlockTransactions(ctx context.Context, blockNrOrH
 	if err := rejectPending(blockNrOrHash); err != nil {
 		return nil, err
 	}
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	tx, err := api.kv.BeginTemporalRo(ctx)
 	if err != nil {
 		return nil, err
@@ -1465,6 +1483,11 @@ func (api *TraceAPIImpl) Call(ctx context.Context, args TraceCallParam, traceTyp
 		return nil, err
 	}
 	defer func() { err = wrapPrunedHistory(err) }()
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	tx, err := api.kv.BeginTemporalRo(ctx)
 	if err != nil {
 		return nil, err
@@ -1633,6 +1656,11 @@ func (api *TraceAPIImpl) CallMany(ctx context.Context, calls json.RawMessage, pa
 		return nil, err
 	}
 	defer func() { err = wrapPrunedHistory(err) }()
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	tx, err := api.kv.BeginTemporalRo(ctx)
 	if err != nil {
 		return nil, err
@@ -2151,6 +2179,11 @@ func (api *TraceAPIImpl) RawTransaction(ctx context.Context, encodedTx hexutil.B
 		return nil, err
 	}
 
+	release, err := api.acquireTraceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	dbtx, err := api.kv.BeginTemporalRo(ctx)
 	if err != nil {
 		return nil, err

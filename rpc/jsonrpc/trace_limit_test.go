@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
@@ -309,6 +310,73 @@ func TestTraceBudgetCountsHeldAnswers(t *testing.T) {
 	require.False(t, budget.exceeded())
 	require.False(t, budget.reserve(1))
 	require.True(t, budget.exceeded())
+}
+
+// Every trace_* method and ots_traceTransaction waits for one of the --rpc.trace.concurrency slots before it opens the
+// database, and gives it back when it returns.
+func TestTraceMethodsTakeASlot(t *testing.T) {
+	m := execmoduletester.New(t)
+	base := NewBaseApi(nil, m.StateCache, m.BlockReader, m.Engine, &rpccfg.BaseApiConfig{Dirs: m.Dirs, TraceConcurrency: 1})
+	api := NewTraceAPI(base, m.DB, &rpccfg.TraceApiConfig{})
+	var raw bytes.Buffer
+	require.NoError(t, types.NewTransaction(0, common.Address{}, uint256.NewInt(0), 21_000, uint256.NewInt(1), nil).MarshalBinary(&raw))
+	block := rpc.BlockNumber(0)
+	methods := map[string]func(context.Context) error{
+		"trace_call": func(ctx context.Context) error {
+			_, err := api.Call(ctx, TraceCallParam{}, []string{TraceTypeTrace}, nil, nil, nil)
+			return err
+		},
+		"trace_callMany": func(ctx context.Context) error {
+			_, err := api.CallMany(ctx, json.RawMessage("[]"), nil, nil, nil)
+			return err
+		},
+		"trace_rawTransaction": func(ctx context.Context) error {
+			_, err := api.RawTransaction(ctx, raw.Bytes(), []string{TraceTypeTrace})
+			return err
+		},
+		"trace_replayTransaction": func(ctx context.Context) error {
+			_, err := api.ReplayTransaction(ctx, common.Hash{}, []string{TraceTypeTrace}, nil)
+			return err
+		},
+		"trace_replayBlockTransactions": func(ctx context.Context) error {
+			_, err := api.ReplayBlockTransactions(ctx, rpc.BlockNumberOrHash{BlockNumber: &block}, []string{TraceTypeTrace}, nil)
+			return err
+		},
+		"trace_transaction": func(ctx context.Context) error {
+			_, err := api.Transaction(ctx, common.Hash{}, nil)
+			return err
+		},
+		"trace_get": func(ctx context.Context) error {
+			_, err := api.Get(ctx, common.Hash{}, []hexutil.Uint64{0}, nil)
+			return err
+		},
+		"trace_block": func(ctx context.Context) error {
+			_, err := api.Block(ctx, block, nil)
+			return err
+		},
+		"trace_filter": func(ctx context.Context) error {
+			return api.Filter(ctx, TraceFilterRequest{}, nil, jsonstream.New(nil))
+		},
+		"ots_traceTransaction": func(ctx context.Context) error {
+			_, err := NewOtterscanAPI(base, m.DB, 25).TraceTransaction(ctx, common.Hash{})
+			return err
+		},
+	}
+
+	release, err := base.acquireTraceSlot(context.Background())
+	require.NoError(t, err)
+	for name, call := range methods {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		require.ErrorIs(t, call(ctx), context.DeadlineExceeded, name)
+		cancel()
+	}
+	release()
+	for name, call := range methods {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		require.NotErrorIs(t, call(ctx), context.DeadlineExceeded, name)
+		cancel()
+		require.Empty(t, base.traceSlots, name)
+	}
 }
 
 // keptBytes counts a call frame as the tracer does: without the vmTrace, the frames and the output are all it counts.

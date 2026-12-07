@@ -145,6 +145,7 @@ type HttpCfg struct {
 	SubscriptionLimit           int  // Maximum number of concurrent subscriptions per connection; 0 = unlimited
 	ReturnDataLimit             int  // Maximum number of bytes returned from calls (like eth_call)
 	TraceLimit                  int  // Maximum bytes of traces one trace_* or ots_traceTransaction request may hold; 0 = no limit
+	TraceConcurrency            int  // Maximum trace_* and ots_traceTransaction requests traced at once; 0 = no limit
 	AllowUnprotectedTxs         bool // Whether to allow non EIP-155 protected transactions  txs over RPC
 	MaxGetProofRewindBlockCount int  // Max GetProof rewind block count
 	// Ots API
