@@ -95,7 +95,7 @@ func runTestScript(t *testing.T, file string, logger log.Logger) {
 
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
-	go server.ServeCodec(NewCodec(serverConn), 0)
+	go server.ServeCodec(NewCodec(serverConn))
 	readbuf := bufio.NewReader(clientConn)
 	for line := range strings.SplitSeq(string(content), "\n") {
 		line = strings.TrimSpace(line)
@@ -250,7 +250,7 @@ func TestTakeUntilAnswered(t *testing.T) {
 	require.NoError(t, server.RegisterName("test", svc))
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
-	go server.ServeCodec(NewCodec(serverConn), 0)
+	go server.ServeCodec(NewCodec(serverConn))
 	answers := bufio.NewReader(clientConn)
 	require.NoError(t, clientConn.SetDeadline(time.Now().Add(5*time.Second)))
 
