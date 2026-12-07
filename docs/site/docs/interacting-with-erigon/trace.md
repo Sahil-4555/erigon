@@ -168,7 +168,7 @@ A failure inside the EVM, such as a revert or an out-of-gas halt, is reported in
 | `-38013` | `trace_call`, `trace_callMany`: the gas limit is below the intrinsic gas. |
 | `-38014` | `trace_call`, `trace_callMany`: the sender cannot pay for the gas and the value. |
 | `-38025` | `trace_call`, `trace_callMany`: the init code is larger than the limit. |
-| `-38026` | `trace_rawTransaction`: the gas limit, or the size of the authorization list, exceeds `--rpc.gascap`. |
+| `-38026` | `trace_rawTransaction`: the gas limit, or the size of the authorization list, exceeds `--rpc.gascap`. Any method: the traces exceed `--rpc.trace.limit`. |
 | `-32000` | Any other error, with a descriptive message. This includes: the validation errors of `trace_rawTransaction` (`nonce too low`, `nonce too high`, `insufficient funds …`, fee errors, a transaction signed for another chain); validation errors of a call object without a dedicated code (for example `gasPrice` together with `maxFeePerGas`, an empty `authorizationList`, a feature not active at the selected block); a malformed `trace_callMany` item; the `tracer` member; a timeout. |
 
 ## Configuration flags
@@ -178,6 +178,7 @@ A failure inside the EVM, such as a revert or an out-of-gas halt, is reported in
 | `--rpc.gascap` | `50000000` | Gas limit of `trace_call` and `trace_callMany` calls without `gas`; larger supplied limits are reduced to it. A `trace_rawTransaction` transaction above it is rejected (`-38026`). |
 | `--rpc.evmtimeout` | `5m` | Time limit of an execution. `trace_call` and `trace_rawTransaction` abort the EVM (`execution aborted (timeout = …)`). `trace_callMany` and the replay methods check it between transactions. |
 | `--rpc.blockrange.limit` | `1000` | Maximum `toBlock - fromBlock` of a `trace_filter` range; `0` means no limit. |
+| `--rpc.trace.limit` | `1073741824` (1 GiB) | Bytes of traces one request may hold in memory, counted about as they encode: call frames with their input, output and code, and `vmTrace` operations with their memory, stack and storage values. A request that passes it fails with `-38026`. A `trace_filter` sent as a single HTTP request writes each transaction's traces as it goes, so only the transaction being traced counts; if it passes the limit, the traces already sent are followed by the error. `0` means no limit. |
 | `--trace.compat` | `false` | Bug-for-bug compatibility with OpenEthereum: the error of a root `create` frame is not reported, and `vmTrace` operations have no `op` member. |
 
 ## JSON-RPC methods

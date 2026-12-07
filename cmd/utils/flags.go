@@ -455,6 +455,11 @@ var (
 		Usage: "Maximum number of bytes returned from eth_call or similar invocations",
 		Value: 100_000,
 	}
+	RpcTraceLimit = cli.IntFlag{
+		Name:  "rpc.trace.limit",
+		Usage: "Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; a request past it gets an error. A block's traces grow with its gas. 0 = no limit",
+		Value: rpccfg.DefaultTraceLimit,
+	}
 	HTTPTraceFlag = cli.BoolFlag{
 		Name:  "http.trace",
 		Usage: "Print all HTTP requests to logs with INFO level",

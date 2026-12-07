@@ -320,6 +320,10 @@ Flags for configuring various RPC servers and their behavior. See [Interacting w
   * Set to `0` or a negative value for no limit.
 * `--rpc.returndata.limit value`: Sets the maximum return data size for `eth_call`.
   * Default: `100000`
+* `--rpc.trace.limit value`: Sets the maximum size, in bytes, of the traces one `trace_*` or `ots_traceTransaction` request may hold in memory, counted about as they encode. A request that passes it fails with `-38026`.
+  * Default: `1073741824` (1 GiB)
+  * Set to `0` for no limit.
+  * The traces of a block grow with its gas: raise the limit to trace large blocks with `vmTrace`.
 * `--rpc.allow-unprotected-txs`: Allows unprotected transactions via RPC.
   * Default: `false`
 * `--rpc.gethcompat`: Enables Geth-compatible storage iteration order for `debug_storageRangeAt` (results sorted by keccak256 hash). Disabled by default for performance.

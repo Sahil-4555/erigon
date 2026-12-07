@@ -255,6 +255,7 @@ func (h *handler) handleBatch(msgs []*jsonrpcMessage, done func()) {
 
 	// Calls may block indefinitely, so they go to a goroutine unless the caller waits anyway:
 	h.startCallProc(func(cp *callProc) {
+		cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, true)
 		// Answers go to their request's slot, because the reply order must match the request order.
 		answersWithNils := make([][]byte, len(calls))
 		if hasInOrderCall(calls) {
@@ -354,6 +355,7 @@ func (h *handler) handleMsg(msg *jsonrpcMessage, stream *jsonstream.Stream, done
 	}
 	h.startCallProc(func(cp *callProc) {
 		if stream == nil {
+			cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, true)
 			h.answerBuffered(cp, msg)
 		} else {
 			h.answerInto(cp, msg, stream)

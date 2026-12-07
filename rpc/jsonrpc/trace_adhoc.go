@@ -27,11 +27,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/c2h5oh/datasize"
 	"github.com/holiman/uint256"
 
 	"github.com/erigontech/erigon/common"
-	"github.com/erigontech/erigon/common/dbg"
 	"github.com/erigontech/erigon/common/hexutil"
 	"github.com/erigontech/erigon/common/log/v3"
 	"github.com/erigontech/erigon/db/kv"
@@ -341,31 +339,67 @@ type OeTracerConfig struct {
 	IncludePrecompiles bool `json:"includePrecompiles"` // by default Parity/OpenEthereum format does not include precompiles
 }
 
-// maxTraceBytes bounds the traces one request keeps (one transaction for trace_filter, which streams each one),
-// counted about as the result encodes them: traceFrameSize for every call frame, two bytes for every level of its trace
-// address, vmTraceOpSize for every vmTrace operation, and the hex of every input, output, code, memory copy, stack value
-// and storage write they keep. Many cheap calls can pass the same large memory area, return into the same large window
-// or run the same large code, so gas does not bound these copies.
-var maxTraceBytes = int64(dbg.EnvDataSize("RPC_TRACE_LIMIT", 128*datasize.MB))
-
 // traceFrameSize is the encoded size of a call frame without its input and output.
 const traceFrameSize = 320
 
 // vmTraceOpSize is the encoded size of a vmTrace operation without its stack values, memory and storage write.
 const vmTraceOpSize = 120
 
-var errTraceLimit = clientLimitExceededError(fmt.Sprintf("trace exceeds the size limit (max %d bytes)", maxTraceBytes))
+// traceBudget bounds the traces that one request holds in memory at once to --rpc.trace.limit bytes, counted about as
+// the result encodes them: traceFrameSize for every call frame, two bytes for every level of its trace address,
+// vmTraceOpSize for every vmTrace operation, and the hex of every input, output, code, memory copy, stack value and
+// storage write they keep. Many cheap calls can pass the same large memory area, return into the same large window or
+// run the same large code, so gas does not bound these copies. The transactions of a block can be traced in parallel,
+// so their tracers share it. A nil budget has no limit.
+type traceBudget struct {
+	used  atomic.Int64
+	limit int64
+}
 
-// traceBudget counts the bytes the traces of one request keep, as maxTraceBytes counts them. The transactions of a block
-// can be traced in parallel, so their tracers share it.
-type traceBudget struct{ atomic.Int64 }
+// newTraceBudget returns a budget of limit bytes, or nil when limit is 0.
+func newTraceBudget(limit int) *traceBudget {
+	if limit <= 0 {
+		return nil
+	}
+	return &traceBudget{limit: int64(limit)}
+}
 
-// reserve adds the n bytes a trace is about to keep and reports whether the request still fits within maxTraceBytes.
+// reserve adds the n bytes a trace is about to keep and reports whether the request still fits within the limit.
 // Once it fails, it fails for every later call.
-func (b *traceBudget) reserve(n int) bool { return b.Add(int64(n)) <= maxTraceBytes }
+func (b *traceBudget) reserve(n int) bool { return b == nil || b.used.Add(int64(n)) <= b.limit }
 
 // exceeded reports whether a reserve has failed.
-func (b *traceBudget) exceeded() bool { return b.Load() > maxTraceBytes }
+func (b *traceBudget) exceeded() bool { return b != nil && b.used.Load() > b.limit }
+
+// err is the answer to a request whose budget is exceeded.
+func (b *traceBudget) err() error {
+	return clientLimitExceededError(fmt.Sprintf("trace exceeds the size limit (max %d bytes, set by --rpc.trace.limit)", b.limit))
+}
+
+// hold starts the count again from the n bytes of traces that the request still holds.
+func (b *traceBudget) hold(n int64) {
+	if b != nil {
+		b.used.Store(n)
+	}
+}
+
+// keptBytes counts a call frame as the tracer counts it when it keeps it.
+func (t *ParityTrace) keptBytes() int {
+	n := traceFrameSize + 2*len(t.TraceAddress)
+	switch action := t.Action.(type) {
+	case *CallTraceAction:
+		n += 2 * len(action.Input)
+	case *CreateTraceAction:
+		n += 2 * len(action.Init)
+	}
+	switch result := t.Result.(type) {
+	case *TraceResult:
+		n += 2 * len(result.Output)
+	case *CreateTraceResult:
+		n += 2 * len(result.Code)
+	}
+	return n
+}
 
 // OeTracer is an OpenEthereum-style tracer
 type OeTracer struct {
@@ -1490,7 +1524,7 @@ func (api *TraceAPIImpl) Call(ctx context.Context, args TraceCallParam, traceTyp
 		return nil, err
 	}
 	ot.compat = api.compatibility
-	ot.budget = new(traceBudget)
+	ot.budget = newTraceBudget(api.traceLimit)
 	vmConfig := vm.Config{NoBaseFee: true}
 	if traceTypeTrace || traceTypeVmTrace {
 		ot.r = traceResult
@@ -1551,7 +1585,7 @@ func (api *TraceAPIImpl) Call(ctx context.Context, args TraceCallParam, traceTyp
 		vmConfig.Tracer.EmitTxEnd(execResult.ReceiptForTracing(), execResult.TxnGasUsage, nil)
 	}
 	if ot.budget.exceeded() {
-		return nil, errTraceLimit
+		return nil, ot.budget.err()
 	}
 	traceResult.Output = bytes.Clone(execResult.ReturnData)
 	if traceTypeStateDiff {
@@ -1766,7 +1800,7 @@ func (api *TraceAPIImpl) doCallBlock(ctx context.Context, dbtx kv.Tx, stateReade
 	}
 	var tracer *tracers.Tracer
 	var tracingHooks *tracing.Hooks
-	budget := new(traceBudget)
+	budget := newTraceBudget(api.traceLimit)
 
 	for txIndex, msg := range msgs {
 		if isHistoricalStateReader && advanceTxNum {
@@ -1848,7 +1882,7 @@ func (api *TraceAPIImpl) doCallBlock(ctx context.Context, dbtx kv.Tx, stateReade
 		}
 		if budget.exceeded() {
 			state.ReleasePooled(cur)
-			return nil, nil, errTraceLimit
+			return nil, nil, budget.err()
 		}
 
 		chainRules := blockCtx.Rules(chainConfig)
@@ -1931,7 +1965,7 @@ func (api *TraceAPIImpl) doCall(ctx context.Context, dbtx kv.Tx, stateReader sta
 
 	traceResult := &TraceCallResult{Trace: []*ParityTrace{}, TransactionHash: args.txHash}
 	vmConfig := vm.Config{}
-	budget := new(traceBudget)
+	budget := newTraceBudget(api.traceLimit)
 	if traceTypeTrace || traceTypeVmTrace {
 		var ot OeTracer
 		ot.config = oeConfig
@@ -1980,7 +2014,7 @@ func (api *TraceAPIImpl) doCall(ctx context.Context, dbtx kv.Tx, stateReader sta
 	vmConfig.Tracer.EmitTxEnd(execResult.ReceiptForTracing(), execResult.TxnGasUsage, nil)
 	if budget.exceeded() {
 		state.ReleasePooled(cur)
-		return nil, errTraceLimit
+		return nil, budget.err()
 	}
 
 	traceResult.Output = bytes.Clone(execResult.ReturnData)
@@ -2161,7 +2195,7 @@ func (api *TraceAPIImpl) RawTransaction(ctx context.Context, encodedTx hexutil.B
 		return nil, err
 	}
 	ot.compat = api.compatibility
-	ot.budget = new(traceBudget)
+	ot.budget = newTraceBudget(api.traceLimit)
 	vmConfig := vm.Config{}
 	if traceTypeTrace || traceTypeVmTrace {
 		ot.r = traceResult
@@ -2206,7 +2240,7 @@ func (api *TraceAPIImpl) RawTransaction(ctx context.Context, encodedTx hexutil.B
 		vmConfig.Tracer.EmitTxEnd(execResult.ReceiptForTracing(), execResult.TxnGasUsage, nil)
 	}
 	if ot.budget.exceeded() {
-		return nil, errTraceLimit
+		return nil, ot.budget.err()
 	}
 
 	traceResult.Output = bytes.Clone(execResult.ReturnData)

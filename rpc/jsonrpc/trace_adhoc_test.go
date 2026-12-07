@@ -980,7 +980,7 @@ func TestOeTracer(t *testing.T) {
 			txContext := protocol.NewEVMTxContext(msg)
 
 			traceResult := &TraceCallResult{Trace: []*ParityTrace{}}
-			tracer := OeTracer{budget: new(traceBudget)}
+			tracer := OeTracer{}
 			tracer.r = traceResult
 			tracer.config, err = parseOeTracerConfig(&config.TraceConfig{TracerConfig: &test.TracerConfig})
 			require.NoError(t, err)
@@ -1814,7 +1814,7 @@ func TestOeTracerDepthLabel(t *testing.T) {
 	for _, op := range []vm.OpCode{vm.CALL, vm.CREATE} {
 		t.Run(op.String(), func(t *testing.T) {
 			result := &TraceCallResult{}
-			hooks := (&OeTracer{r: result, budget: new(traceBudget)}).Tracer().Hooks
+			hooks := (&OeTracer{r: result}).Tracer().Hooks
 			hooks.EmitEnter(0, byte(vm.CALL), accounts.ZeroAddress, accounts.ZeroAddress, false, nil, mdgas.MdGas{Execution: 1000}, uint256.Int{}, nil)
 			hooks.EmitEnter(1, byte(op), accounts.ZeroAddress, accounts.ZeroAddress, false, nil, mdgas.MdGas{Execution: 900}, uint256.Int{}, nil)
 			hooks.EmitExit(1, nil, mdgas.MdGasUsage{}, vm.ErrDepth, false)
@@ -2883,7 +2883,7 @@ func TestOeTracerMcopyMemory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := &TraceCallResult{VmTrace: &VmTrace{}}
-			tracer := &OeTracer{r: result, budget: new(traceBudget)}
+			tracer := &OeTracer{r: result}
 			_, _, err := runtime.Execute(common.FromHex(tc.code), nil, &runtime.Config{
 				GasLimit:  1000000,
 				EVMConfig: vm.Config{Tracer: tracer.Tracer().Hooks},
@@ -2909,7 +2909,7 @@ func TestOeTracerMcopyMemory(t *testing.T) {
 
 func TestOeTracerStateGasUsage(t *testing.T) {
 	result := &TraceCallResult{}
-	tracer := &OeTracer{r: result, budget: new(traceBudget)}
+	tracer := &OeTracer{r: result}
 	hooks := tracer.Tracer().Hooks
 	hooks.OnTxStart(&tracing.VMContext{Rules: &chain.Rules{IsAmsterdam: true}},
 		types.NewTransaction(0, accounts.ZeroAddress.Value(), nil, 100_000, nil, nil), accounts.ZeroAddress)
@@ -2947,7 +2947,7 @@ func TestOeTracerStateGasUsagePresence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := &TraceCallResult{}
-			tracer := &OeTracer{r: result, budget: new(traceBudget)}
+			tracer := &OeTracer{r: result}
 			hooks := tracer.Tracer().Hooks
 			hooks.OnTxStart(&tracing.VMContext{Rules: &chain.Rules{IsAmsterdam: tc.amsterdam}},
 				types.NewTransaction(0, accounts.ZeroAddress.Value(), nil, 100_000, nil, nil), accounts.ZeroAddress)
@@ -2996,7 +2996,7 @@ func TestOeTracerStateGasAfterCall(t *testing.T) {
 		byte(vm.PUSH1), 1, byte(vm.PUSH0), byte(vm.SSTORE), byte(vm.STOP),
 	}, tracing.CodeChangeUnspecified))
 	result := &TraceCallResult{VmTrace: &VmTrace{}}
-	tracer := &OeTracer{r: result, budget: new(traceBudget)}
+	tracer := &OeTracer{r: result}
 	hooks := tracer.Tracer().Hooks
 	env := vm.NewEVM(evmtypes.BlockContext{Transfer: misc.Transfer}, evmtypes.TxContext{}, ts,
 		chain.AllProtocolChanges, vm.Config{Tracer: hooks})
@@ -3025,7 +3025,7 @@ func TestOeTracerStateGasRemaining(t *testing.T) {
 			ts := state.New(state.NewNoopReader())
 			t.Cleanup(ts.Close)
 			result := &TraceCallResult{VmTrace: &VmTrace{}}
-			tracer := &OeTracer{r: result, budget: new(traceBudget)}
+			tracer := &OeTracer{r: result}
 			env := vm.NewEVM(evmtypes.BlockContext{}, evmtypes.TxContext{}, ts, chain.AllProtocolChanges,
 				vm.Config{Tracer: tracer.Tracer().Hooks})
 			contract := *vm.NewContract(accounts.ZeroAddress, accounts.ZeroAddress, uint256.Int{})
@@ -3104,7 +3104,7 @@ func TestOeTracerCoversInstructionSet(t *testing.T) {
 			continue // push and mem are reported when the callee returns
 		}
 		t.Run(op.String(), func(t *testing.T) {
-			tracer := &OeTracer{r: &TraceCallResult{VmTrace: &VmTrace{}}, budget: new(traceBudget)}
+			tracer := &OeTracer{r: &TraceCallResult{VmTrace: &VmTrace{}}}
 			for pc, o := range []vm.OpCode{vm.JUMPDEST, op, vm.JUMPDEST} {
 				tracer.OnOpcodeV2(uint64(pc), byte(o), mdgas.MdGas{Execution: 1000}, mdgas.MdGasCost{}, scope, nil, 0, nil)
 			}

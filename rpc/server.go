@@ -273,3 +273,13 @@ func PeerInfoFromContext(ctx context.Context) PeerInfo {
 	info, _ := ctx.Value(peerInfoContextKey{}).(PeerInfo)
 	return info
 }
+
+type bufferedAnswerKey struct{}
+
+// AnswerBuffered reports whether the answer of the call is held in memory until it is complete: in a batch, over
+// WebSocket or IPC, in process, or over HTTP with streaming off. A single HTTP call with streaming on writes its answer
+// through to the client instead.
+func AnswerBuffered(ctx context.Context) bool {
+	buffered, _ := ctx.Value(bufferedAnswerKey{}).(bool)
+	return buffered
+}

@@ -186,6 +186,7 @@ type BaseAPI struct {
 	blockRangeLimit   int
 	getLogsMaxResults int
 	logQueryLimit     int
+	traceLimit        int
 	dirs              datadir.Dirs
 	receiptsGenerator *receipts.Generator
 	balRegenerator    *bal.Regenerator
@@ -265,6 +266,7 @@ func NewBaseApi(f *rpchelper.Filters, stateCache kvcache.Cache, blockReader dbse
 		blockRangeLimit:   conf.BlockRangeLimit,
 		getLogsMaxResults: conf.GetLogsMaxResults,
 		logQueryLimit:     conf.LogQueryLimit,
+		traceLimit:        conf.TraceLimit,
 	}
 	_, api.remoteBlocks = unwrapBlockReader(blockReader).(*freezeblocks.RemoteBlockReader)
 	api._preMergeData.SetTTL(defaultPreMergeDataTTL)

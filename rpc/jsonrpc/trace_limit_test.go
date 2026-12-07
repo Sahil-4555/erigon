@@ -21,6 +21,8 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/holiman/uint256"
@@ -29,6 +31,7 @@ import (
 	"github.com/erigontech/erigon/common"
 	"github.com/erigontech/erigon/common/crypto"
 	"github.com/erigontech/erigon/common/hexutil"
+	"github.com/erigontech/erigon/common/log/v3"
 	"github.com/erigontech/erigon/common/race"
 	"github.com/erigontech/erigon/execution/chain"
 	"github.com/erigontech/erigon/execution/execmodule/execmoduletester"
@@ -42,6 +45,7 @@ import (
 	"github.com/erigontech/erigon/execution/vm/runtime"
 	"github.com/erigontech/erigon/rpc"
 	"github.com/erigontech/erigon/rpc/jsonstream"
+	"github.com/erigontech/erigon/rpc/rpccfg"
 )
 
 // The tracer counts what it keeps as keptTraceBytes counts the result, except for the undefined operation, which is
@@ -49,7 +53,7 @@ import (
 // byte less and the request is over the limit.
 func TestOeTracerCountsKeptBytes(t *testing.T) {
 	result, budget := traceAllSites(t, 0, true)
-	total := budget.Load()
+	total := budget.used.Load()
 	require.Equal(t, keptTraceBytes(result)+vmTraceOpSize, total)
 
 	var reverted, created, returned, initCode, mem, store bool
@@ -71,13 +75,13 @@ func TestOeTracerCountsKeptBytes(t *testing.T) {
 
 	want, err := json.Marshal(result)
 	require.NoError(t, err)
-	result, budget = traceAllSites(t, maxTraceBytes-total, true)
+	result, budget = traceAllSites(t, testTraceLimit-total, true)
 	require.False(t, budget.exceeded())
 	got, err := json.Marshal(result)
 	require.NoError(t, err)
 	require.JSONEq(t, string(want), string(got))
 
-	_, budget = traceAllSites(t, maxTraceBytes-total+1, true)
+	_, budget = traceAllSites(t, testTraceLimit-total+1, true)
 	require.True(t, budget.exceeded())
 }
 
@@ -86,9 +90,9 @@ func TestOeTracerCountsKeptBytes(t *testing.T) {
 func TestOeTracerKeepsNothingPastLimit(t *testing.T) {
 	for _, vmTrace := range []bool{false, true} {
 		_, budget := traceAllSites(t, 0, vmTrace)
-		total := budget.Load()
+		total := budget.used.Load()
 		for left := range total {
-			result, budget := traceAllSites(t, maxTraceBytes-left, vmTrace)
+			result, budget := traceAllSites(t, testTraceLimit-left, vmTrace)
 			require.True(t, budget.exceeded(), left)
 			require.LessOrEqual(t, keptTraceBytes(result), left)
 		}
@@ -99,7 +103,7 @@ func TestOeTracerKeepsNothingPastLimit(t *testing.T) {
 // address.
 func TestOeTracerCountsDeepFrames(t *testing.T) {
 	result := &TraceCallResult{Trace: []*ParityTrace{}}
-	ot := &OeTracer{r: result, budget: new(traceBudget), traceAddr: []int{}}
+	ot := &OeTracer{r: result, budget: newTraceBudget(testTraceLimit), traceAddr: []int{}}
 	_, _, err := runtime.Execute(deepCalls(50), traceLimitWord(64), &runtime.Config{
 		GasLimit:  10_000_000,
 		EVMConfig: vm.Config{Tracer: ot.Tracer().Hooks},
@@ -107,20 +111,20 @@ func TestOeTracerCountsDeepFrames(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Trace, 1+64+50)
 	require.Len(t, result.Trace[len(result.Trace)-1].TraceAddress, 65)
-	require.Equal(t, keptTraceBytes(result), ot.budget.Load())
+	require.Equal(t, keptTraceBytes(result), ot.budget.used.Load())
 	encoded, err := json.Marshal(result)
 	require.NoError(t, err)
-	require.LessOrEqual(t, int64(len(encoded)), ot.budget.Load())
+	require.LessOrEqual(t, int64(len(encoded)), ot.budget.used.Load())
 }
 
 // Once a frame of a frame transaction goes over the limit, the next frames add no operation to the vmTrace root.
 func TestOeTracerFrameTransactionPastLimit(t *testing.T) {
 	result := &TraceCallResult{VmTrace: &VmTrace{Ops: []*VmTraceOp{}}}
-	ot := &OeTracer{r: result, budget: new(traceBudget)}
+	ot := &OeTracer{r: result, budget: newTraceBudget(testTraceLimit)}
 	hooks := ot.Tracer().Hooks
 	hooks.OnTxStart(&tracing.VMContext{Rules: &chain.Rules{}}, &types.FrameTransaction{}, accounts.ZeroAddress)
 	hooks.EmitEnter(0, byte(vm.CALL), accounts.ZeroAddress, accounts.ZeroAddress, false, nil, mdgas.MdGas{}, uint256.Int{}, nil)
-	ot.budget.Store(maxTraceBytes + 1)
+	ot.budget.used.Store(testTraceLimit + 1)
 	hooks.EmitEnter(1, byte(vm.CALL), accounts.ZeroAddress, accounts.ZeroAddress, false, nil, mdgas.MdGas{}, uint256.Int{}, []byte{0})
 	hooks.EmitExit(1, nil, mdgas.MdGasUsage{}, nil, false)
 	hooks.EmitExit(0, nil, mdgas.MdGasUsage{}, nil, false)
@@ -133,9 +137,9 @@ func TestOeTracerOpcodesPastLimitAllocateNothing(t *testing.T) {
 	if race.Enabled {
 		t.Skip("the race detector allocates")
 	}
-	ot := &OeTracer{r: &TraceCallResult{VmTrace: &VmTrace{}}, budget: new(traceBudget)}
+	ot := &OeTracer{r: &TraceCallResult{VmTrace: &VmTrace{}}, budget: newTraceBudget(testTraceLimit)}
 	ot.lastVmOp, ot.lastOp = &VmTraceOp{Ex: &VmTraceEx{}}, vm.PUSH1
-	ot.budget.Store(maxTraceBytes + 1)
+	ot.budget.used.Store(testTraceLimit + 1)
 	scope := &vmTraceOpContext{stack: []uint256.Int{*uint256.NewInt(1)}, code: []byte{byte(vm.STOP)}}
 	require.Zero(t, testing.AllocsPerRun(100, func() {
 		ot.OnOpcodeV2(0, byte(vm.STOP), mdgas.MdGas{}, mdgas.MdGasCost{}, scope, nil, 1, nil)
@@ -145,17 +149,17 @@ func TestOeTracerOpcodesPastLimitAllocateNothing(t *testing.T) {
 // ots_traceTransaction counts every entry it keeps, with its input and output, and not the precompile calls it drops.
 // Past the limit it keeps nothing, not even a precompile call until its exit.
 func TestTransactionTracerCountsKeptBytes(t *testing.T) {
-	tracer := NewTransactionTracer(context.Background())
+	tracer := newLimitedTransactionTracer()
 	hooks := tracer.TracingHooks()
 	hooks.OnEnterV2(0, byte(vm.CALL), accounts.ZeroAddress, accounts.ZeroAddress, false, make([]byte, 3), mdgas.MdGas{}, uint256.Int{}, nil)
 	hooks.OnEnterV2(1, byte(vm.STATICCALL), accounts.ZeroAddress, accounts.ZeroAddress, true, make([]byte, 5), mdgas.MdGas{}, uint256.Int{}, nil)
 	hooks.OnExitV2(1, make([]byte, 7), mdgas.MdGasUsage{}, nil, false)
 	hooks.OnExitV2(0, make([]byte, 2), mdgas.MdGasUsage{}, nil, false)
 	require.Len(t, tracer.Results, 1)
-	require.Equal(t, int64(traceFrameSize+2*3+2*2), tracer.budget.Load())
+	require.Equal(t, int64(traceFrameSize+2*3+2*2), tracer.budget.used.Load())
 
-	tracer = NewTransactionTracer(context.Background())
-	tracer.budget.Store(maxTraceBytes + 1)
+	tracer = newLimitedTransactionTracer()
+	tracer.budget.used.Store(testTraceLimit + 1)
 	tracer.TracingHooks().OnEnterV2(1, byte(vm.STATICCALL), accounts.ZeroAddress, accounts.ZeroAddress, true, make([]byte, 5), mdgas.MdGas{}, uint256.Int{}, nil)
 	require.Empty(t, tracer.stack)
 
@@ -170,8 +174,8 @@ func TestTransactionTracerCountsKeptBytes(t *testing.T) {
 		{name: "input does not fit", left: traceFrameSize + 2*3 - 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tracer := NewTransactionTracer(context.Background())
-			tracer.budget.Store(maxTraceBytes - tc.left)
+			tracer := newLimitedTransactionTracer()
+			tracer.budget.used.Store(testTraceLimit - tc.left)
 			hooks := tracer.TracingHooks()
 			hooks.OnEnterV2(0, byte(vm.CALL), accounts.ZeroAddress, accounts.ZeroAddress, false, make([]byte, 3), mdgas.MdGas{}, uint256.Int{}, nil)
 			hooks.OnExitV2(0, make([]byte, 2), mdgas.MdGasUsage{}, nil, false)
@@ -191,41 +195,41 @@ func TestTraceMethodsLimitTraceSize(t *testing.T) {
 		t.Skip("slow test")
 	}
 	c := newTraceLimitChain(t)
-	api := c.traceAPI()
+	api := newTraceLimitAPI(c.m, testTraceLimit)
 	ctx := context.Background()
 
 	_, err := api.Call(ctx, c.call(c.inputs, traceLimitOver), []string{TraceTypeTrace}, nil, nil, nil)
-	require.ErrorIs(t, err, errTraceLimit, "trace_call")
+	requireTraceLimit(t, err, "trace_call")
 	res, err := api.Call(ctx, c.call(c.inputs, traceLimitHalf), []string{TraceTypeTrace}, nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, res.Trace, traceLimitHalf+1)
 	_, err = api.Call(ctx, c.call(c.windows, traceLimitOver), []string{TraceTypeVmTrace}, nil, nil, nil)
-	require.ErrorIs(t, err, errTraceLimit, "trace_call vmTrace")
+	requireTraceLimit(t, err, "trace_call vmTrace")
 	_, err = api.Call(ctx, c.call(c.windows, traceLimitOver), []string{TraceTypeTrace}, nil, nil, nil)
 	require.NoError(t, err, "the output windows are kept only in the vmTrace")
 
 	half, err := json.Marshal([]any{c.call(c.inputs, traceLimitHalf), []string{TraceTypeTrace}})
 	require.NoError(t, err)
 	_, err = api.CallMany(ctx, json.RawMessage("["+string(half)+","+string(half)+"]"), nil, nil, nil)
-	require.ErrorIs(t, err, errTraceLimit, "trace_callMany")
+	requireTraceLimit(t, err, "trace_callMany")
 	_, err = api.CallMany(ctx, json.RawMessage("["+string(half)+"]"), nil, nil, nil)
 	require.NoError(t, err)
 
 	raw := c.sign(t, c.nonce, traceLimitOver)
 	_, err = api.RawTransaction(ctx, raw, []string{TraceTypeTrace})
-	require.ErrorIs(t, err, errTraceLimit, "trace_rawTransaction")
+	requireTraceLimit(t, err, "trace_rawTransaction")
 
 	_, err = api.ReplayTransaction(ctx, c.over, []string{TraceTypeTrace}, nil)
-	require.ErrorIs(t, err, errTraceLimit, "trace_replayTransaction")
+	requireTraceLimit(t, err, "trace_replayTransaction")
 	_, err = api.Transaction(ctx, c.over, nil)
-	require.ErrorIs(t, err, errTraceLimit, "trace_transaction")
+	requireTraceLimit(t, err, "trace_transaction")
 	_, err = api.Get(ctx, c.over, []hexutil.Uint64{0}, nil)
-	require.ErrorIs(t, err, errTraceLimit, "trace_get")
+	requireTraceLimit(t, err, "trace_get")
 	block := rpc.BlockNumber(c.overBlock)
 	err = api.Filter(ctx, TraceFilterRequest{FromBlock: &block, ToBlock: &block}, nil, jsonstream.New(nil))
-	require.ErrorIs(t, err, errTraceLimit, "trace_filter")
-	_, err = NewOtterscanAPI(newBaseApiForTest(c.m), c.m.DB, 25).TraceTransaction(ctx, c.over)
-	require.ErrorIs(t, err, errTraceLimit, "ots_traceTransaction")
+	requireTraceLimit(t, err, "trace_filter")
+	_, err = NewOtterscanAPI(api.BaseAPI, c.m.DB, 25).TraceTransaction(ctx, c.over)
+	requireTraceLimit(t, err, "ots_traceTransaction")
 
 	for _, hash := range c.halves {
 		traces, err := api.Transaction(ctx, hash, nil)
@@ -234,11 +238,85 @@ func TestTraceMethodsLimitTraceSize(t *testing.T) {
 	}
 	block = rpc.BlockNumber(c.halvesBlock)
 	_, err = api.Block(ctx, block, nil)
-	require.ErrorIs(t, err, errTraceLimit, "trace_block")
+	requireTraceLimit(t, err, "trace_block")
 	for _, traceTypes := range [][]string{{TraceTypeTrace}, {TraceTypeTrace, TraceTypeVmTrace}} {
 		_, err = api.ReplayBlockTransactions(ctx, rpc.BlockNumberOrHash{BlockNumber: &block}, traceTypes, nil)
-		require.ErrorIs(t, err, errTraceLimit, "trace_replayBlockTransactions %v", traceTypes)
+		requireTraceLimit(t, err, "trace_replayBlockTransactions %v", traceTypes)
 	}
+
+	// With the limit at 0 the request is answered as without one.
+	res, err = newTraceLimitAPI(c.m, 0).Call(ctx, c.call(c.inputs, traceLimitOver), []string{TraceTypeTrace}, nil, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, res.Trace, traceLimitOver+1)
+}
+
+// trace_filter writes each transaction's traces as soon as they are traced. Where the answer streams to the client
+// (one HTTP call), only the transaction being traced counts; where the answer is held until it is complete (over
+// WebSocket, in process as over IPC, or in a batch), the traces already written count too.
+func TestTraceFilterLimitHeldAnswer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow test")
+	}
+	c := newTraceLimitChain(t)
+	const limit = 20 << 20
+	server := rpc.NewServer(50, false, false, false, log.New(), 100)
+	require.NoError(t, server.RegisterName("trace", newTraceLimitAPI(c.m, limit)))
+	block := rpc.BlockNumber(c.smallsBlock)
+	req := TraceFilterRequest{FromBlock: &block, ToBlock: &block}
+	limitErr := newTraceBudget(limit).err().Error()
+
+	var traces []json.RawMessage
+	err := rpc.DialInProc(server, log.New()).CallContext(t.Context(), &traces, "trace_filter", req)
+	require.EqualError(t, err, limitErr, "in process")
+
+	wsServer := httptest.NewServer(server.WebsocketHandler([]string{"*"}, nil, false, log.New()))
+	defer wsServer.Close()
+	ws, err := rpc.DialWebsocket(t.Context(), "ws"+strings.TrimPrefix(wsServer.URL, "http"), "", log.New())
+	require.NoError(t, err)
+	defer ws.Close()
+	require.EqualError(t, ws.CallContext(t.Context(), &traces, "trace_filter", req), limitErr, "WebSocket")
+
+	httpServer := httptest.NewServer(server)
+	defer httpServer.Close()
+	client, err := rpc.DialHTTP(httpServer.URL, log.New())
+	require.NoError(t, err)
+	defer client.Close()
+	require.NoError(t, client.CallContext(t.Context(), &traces, "trace_filter", req), "one HTTP call")
+	require.Len(t, traces, 2*(traceLimitSmall+1))
+	batch := []rpc.BatchElem{{Method: "trace_filter", Args: []any{req}, Result: &traces}}
+	require.NoError(t, client.BatchCallContext(t.Context(), batch))
+	require.EqualError(t, batch[0].Error, limitErr, "HTTP batch")
+}
+
+// keptBytes counts a call frame as the tracer does: without the vmTrace, the frames and the output are all it counts.
+func TestParityTraceKeptBytes(t *testing.T) {
+	result, budget := traceAllSites(t, 0, false)
+	n := 2 * len(result.Output)
+	for _, trace := range result.Trace {
+		n += trace.keptBytes()
+	}
+	require.Equal(t, budget.used.Load(), int64(n))
+}
+
+// testTraceLimit is the limit of the tests, whatever the default of --rpc.trace.limit is.
+const testTraceLimit = 128 << 20
+
+// requireTraceLimit checks that a request got the error of a budget of testTraceLimit bytes.
+func requireTraceLimit(t *testing.T, err error, msgAndArgs ...any) {
+	t.Helper()
+	require.Equal(t, newTraceBudget(testTraceLimit).err(), err, msgAndArgs...)
+}
+
+// newTraceLimitAPI returns a trace API whose requests may hold limit bytes of traces.
+func newTraceLimitAPI(m *execmoduletester.ExecModuleTester, limit int) *TraceAPIImpl {
+	base := NewBaseApi(nil, m.StateCache, m.BlockReader, m.Engine, &rpccfg.BaseApiConfig{Dirs: m.Dirs, TraceLimit: limit})
+	return NewTraceAPI(base, m.DB, &rpccfg.TraceApiConfig{})
+}
+
+func newLimitedTransactionTracer() *TransactionTracer {
+	tracer := NewTransactionTracer(context.Background())
+	tracer.budget = newTraceBudget(testTraceLimit)
+	return tracer
 }
 
 const (
@@ -246,7 +324,9 @@ const (
 	traceLimitOver = 300
 	// traceLimitHalf calls are over half the limit and under the whole of it.
 	traceLimitHalf = 160
-	traceLimitData = 256 << 10
+	// traceLimitSmall calls are over half of 20 MiB and under the whole of it.
+	traceLimitSmall = 24
+	traceLimitData  = 256 << 10
 )
 
 // traceAllSites traces, with the vmTrace, a transaction that keeps each kind of data the trace counts, on a budget that
@@ -268,8 +348,8 @@ func traceAllSites(t *testing.T, used int64, vmTrace bool) (*TraceCallResult, *t
 	if vmTrace {
 		result.VmTrace = &VmTrace{Ops: []*VmTraceOp{}}
 	}
-	ot := &OeTracer{r: result, budget: new(traceBudget), traceAddr: []int{}}
-	ot.budget.Store(used)
+	ot := &OeTracer{r: result, budget: newTraceBudget(testTraceLimit), traceAddr: []int{}}
+	ot.budget.used.Store(used)
 	_, _, err := runtime.Execute(code.Bytes(), []byte{9, 9}, &runtime.Config{
 		GasLimit:  1_000_000,
 		EVMConfig: vm.Config{Tracer: ot.Tracer().Hooks},
@@ -326,7 +406,8 @@ func keptTraceBytes(r *TraceCallResult) int64 {
 // traceLimitChain has two contracts that make as many calls as the first word of their input says: inputs passes
 // traceLimitData bytes of memory to each call, windows gives each call an output window of traceLimitData bytes. It
 // mines a transaction of traceLimitOver calls to inputs, then a block of two transactions of traceLimitHalf calls, then
-// an empty block, so that the block of two is traced in parallel.
+// one of two transactions of traceLimitSmall calls, then an empty block, so that the blocks of two are traced in
+// parallel.
 type traceLimitChain struct {
 	*baseFeeTestChain
 	inputs, windows common.Address
@@ -334,6 +415,7 @@ type traceLimitChain struct {
 	halves          []common.Hash
 	overBlock       uint64
 	halvesBlock     uint64
+	smallsBlock     uint64
 	nonce           uint64
 }
 
@@ -371,6 +453,7 @@ func newTraceLimitChain(t *testing.T) *traceLimitChain {
 	c.overBlock, over = mine(traceLimitOver)
 	c.over = over[0]
 	c.halvesBlock, c.halves = mine(traceLimitHalf, traceLimitHalf)
+	c.smallsBlock, _ = mine(traceLimitSmall, traceLimitSmall)
 	mine()
 	return c
 }

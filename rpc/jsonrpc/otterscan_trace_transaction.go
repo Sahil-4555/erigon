@@ -39,13 +39,14 @@ func (api *OtterscanAPIImpl) TraceTransaction(ctx context.Context, hash common.H
 	defer tx.Rollback()
 
 	tracer := NewTransactionTracer(ctx)
+	tracer.budget = newTraceBudget(api.traceLimit)
 	if _, err := api.runTracer(ctx, tx, hash, &tracers.Tracer{
 		Hooks: tracer.TracingHooks(),
 	}); err != nil {
 		return nil, err
 	}
 	if tracer.budget.exceeded() {
-		return nil, errTraceLimit
+		return nil, tracer.budget.err()
 	}
 
 	return tracer.Results, nil
@@ -67,8 +68,8 @@ type TransactionTracer struct {
 	depth   int // computed from CaptureStart, CaptureEnter, and CaptureExit calls
 	stack   []*TraceEntry
 	hooks   *tracing.Hooks
-	builtin bool        // Whether the last frame entered is a precompile; it has no subframes, so its exit comes next
-	budget  traceBudget // Once it is exceeded the tracer keeps nothing more
+	builtin bool         // Whether the last frame entered is a precompile; it has no subframes, so its exit comes next
+	budget  *traceBudget // Once it is exceeded the tracer keeps nothing more; nil has no limit
 }
 
 func NewTransactionTracer(ctx context.Context) *TransactionTracer {

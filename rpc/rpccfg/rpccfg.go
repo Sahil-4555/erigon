@@ -64,7 +64,8 @@ const (
 	DefaultRpcTxSyncDefaultTimeout   = 25 * time.Second
 	DefaultRpcTxSyncMaxTimeout       = 1 * time.Minute
 	DefaultGasCap                    = 50_000_000
-	DefaultSubscriptionLimit         = 1024 // concurrent subscriptions one connection may hold, as in reth
+	DefaultSubscriptionLimit         = 1024    // concurrent subscriptions one connection may hold, as in reth
+	DefaultTraceLimit                = 1 << 30 // bytes of traces one trace_* request may hold, about 1 GB of answer
 )
 
 type BaseApiConfig struct {
@@ -73,6 +74,7 @@ type BaseApiConfig struct {
 	BlockRangeLimit   int
 	GetLogsMaxResults int
 	LogQueryLimit     int
+	TraceLimit        int // Bytes of traces one trace_* or ots_traceTransaction request may hold; 0 = no limit
 }
 
 // EthApiConfig defines the configurable parameters for EthAPI
