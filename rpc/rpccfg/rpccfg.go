@@ -64,8 +64,8 @@ const (
 	DefaultRpcTxSyncDefaultTimeout   = 25 * time.Second
 	DefaultRpcTxSyncMaxTimeout       = 1 * time.Minute
 	DefaultGasCap                    = 50_000_000
-	DefaultSubscriptionLimit         = 1024    // concurrent subscriptions one connection may hold, as in reth
-	DefaultTraceLimit                = 1 << 30 // bytes of traces one trace_* request may hold, about 1 GB of answer
+	DefaultSubscriptionLimit         = 1024      // concurrent subscriptions one connection may hold, as in reth
+	DefaultTraceLimit                = 512 << 20 // bytes of traces one trace_* request may hold, about 512 MiB of answer
 )
 
 type BaseApiConfig struct {
