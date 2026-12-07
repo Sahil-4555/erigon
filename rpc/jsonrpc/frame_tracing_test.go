@@ -454,7 +454,7 @@ func traceParityFrame(t *testing.T, evm *vm.EVM, tx *types.FrameTransaction, tra
 	if traceVM {
 		result.VmTrace = &VmTrace{Ops: []*VmTraceOp{}}
 	}
-	tracer := (&OeTracer{r: result}).Tracer()
+	tracer := (&OeTracer{r: result, budget: new(traceBudget)}).Tracer()
 	vmConfig := evm.Config()
 	vmConfig.Tracer = tracer.Hooks
 	evm.ResetBetweenBlocks(evm.Context, evm.TxContext, evm.TransactionState(), vmConfig, evm.ChainRules())

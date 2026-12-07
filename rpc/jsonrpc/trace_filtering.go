@@ -514,6 +514,7 @@ func (api *TraceAPIImpl) filterV3(ctx context.Context, dbtx kv.TemporalTx, fromB
 		ot.compat = api.compatibility
 		ot.r = traceResult
 		ot.traceAddr = []int{}
+		ot.budget = new(traceBudget)
 		vmConfig.Tracer = ot.Tracer().Hooks
 
 		blockCtx := transactions.NewEVMBlockContext(engine, lastHeader, true /* requireCanonical */, dbtx, api._blockReader, chainConfig)
@@ -557,6 +558,9 @@ func (api *TraceAPIImpl) filterV3(ctx context.Context, dbtx kv.TemporalTx, fromB
 		}
 		if ot.Tracer() != nil && ot.Tracer().Hooks.HasTxEndHook() {
 			ot.Tracer().EmitTxEnd(execResult.ReceiptForTracing(), execResult.TxnGasUsage, nil)
+		}
+		if ot.budget.exceeded() {
+			return nil, errTraceLimit
 		}
 		traceResult.Output = bytes.Clone(execResult.ReturnData)
 		if err := ethapi.FinalizeCallTx(ts, evm.ChainRules()); err != nil {
@@ -957,6 +961,7 @@ func (api *TraceAPIImpl) doCallBlockParallel(
 	defer cancel()
 
 	results := make([]*TraceCallResult, len(txns))
+	budget := new(traceBudget)
 
 	replay, err := replayTxnsParallel(ctx, api.kv, dbtx, header.Number.Uint64(), baseTxNum, len(txns), replayWorkerCount(runtime.GOMAXPROCS(0), len(txns)), len(txns), func(_ context.Context, workerTx kv.TemporalTx) (func(int) error, error) {
 		// blockCtx captures workerTx in its GetHash closure, so it cannot
@@ -982,6 +987,7 @@ func (api *TraceAPIImpl) doCallBlockParallel(
 			ot.config = oeConfig
 			ot.compat = api.compatibility
 			ot.r = traceResult
+			ot.budget = budget
 			// TraceTypeTrace is always active here; initialise traceAddr unconditionally.
 			ot.traceAddr = []int{}
 
@@ -1006,6 +1012,9 @@ func (api *TraceAPIImpl) doCallBlockParallel(
 
 			if tracer.Hooks.HasTxEndHook() {
 				tracer.Hooks.EmitTxEnd(execResult.ReceiptForTracing(), execResult.TxnGasUsage, nil)
+			}
+			if budget.exceeded() {
+				return errTraceLimit
 			}
 
 			if err := ethapi.FinalizeCallTx(workerTs, chainRules); err != nil {
