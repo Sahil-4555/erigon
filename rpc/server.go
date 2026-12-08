@@ -291,7 +291,8 @@ type heldToken struct {
 var ErrTokenTimeout = errors.New("no token came free within the wait")
 
 // TakeUntilAnswered takes a token of sem for the message being answered, waiting at most wait while sem is full, and
-// keeps it until the message's answer is sent, so that the token also covers encoding the answer and writing it out.
+// keeps it until the message's answer is written, so that the token also covers encoding the answer and writing it out;
+// a single HTTP call that streams its answer flushes the last part of it, up to jsonstream.FlushThreshold, afterwards.
 // The calls of one message, such as those of a batch, share one token. A call that answers no message, such as a
 // direct Go call, gives the token back with release; for a message release does nothing. A nil sem takes nothing. It
 // fails with ErrTokenTimeout when the wait ends first, or with the error of ctx when ctx does.
@@ -327,7 +328,7 @@ func TakeUntilAnswered(ctx context.Context, sem chan struct{}, wait time.Duratio
 	return func() {}, nil
 }
 
-// release gives back the token of a message once its answer is sent.
+// release gives back the token of a message once its answer is written.
 func (held *heldToken) release() {
 	if held.sem != nil {
 		<-held.sem

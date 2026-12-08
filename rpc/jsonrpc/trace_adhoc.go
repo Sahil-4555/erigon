@@ -371,7 +371,7 @@ func newTraceBudget(ctx context.Context, limit int) *traceBudget {
 }
 
 // acquireTraceSlot waits until fewer than --rpc.trace.concurrency trace requests run, then takes a slot for this
-// one. A request takes its slot before it opens the database and keeps it until its answer is sent
+// one. A request takes its slot before it opens the database and keeps it until its answer is written
 // (rpc.TakeUntilAnswered), so the slots also bound the answers being encoded and written; the calls of a batch share
 // one slot. A client that does not read its answer keeps the slot until the write times out, so a request waits for a
 // slot no longer than --rpc.evmtimeout, the time an EVM call may run, and then fails as the server overloaded. A direct

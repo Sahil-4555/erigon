@@ -462,7 +462,7 @@ var (
 	}
 	RpcTraceConcurrency = cli.IntFlag{
 		Name:  "rpc.trace.concurrency",
-		Usage: "Maximum number of trace_* and ots_traceTransaction requests traced at once, on every transport; the others wait. A request keeps its slot until its answer is sent, and the requests of a batch share one, so the traces held stay under this number times --rpc.trace.limit. Default scales as max(GOMAXPROCS-2, 2). 0 = no limit",
+		Usage: "Maximum number of trace_* and ots_traceTransaction requests traced at once, on every transport. The others wait up to --rpc.evmtimeout, then get -32005 (server overloaded). A request keeps its slot until its answer is written (a single streamed HTTP call: all but the last 256 KB), so a client that does not read keeps it until the write times out. The calls of a batch share one slot and run one at a time, so the traces held stay under this number times --rpc.trace.limit. Default: the cores less two, at least two, at most one per 2 GiB of memory. 0 = no limit",
 		Value: rpccfg.DefaultTraceConcurrency(),
 	}
 	HTTPTraceFlag = cli.BoolFlag{
