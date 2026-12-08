@@ -21,12 +21,27 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/erigontech/erigon/common/estimate"
 )
 
-// The default follows reth's max(cores-2, 2): two slots on small boxes, the cores less two on larger ones.
+// The default follows reth's max(cores-2, 2), but gives one slot per 2 GiB of memory at most.
 func TestDefaultTraceConcurrency(t *testing.T) {
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	require.Equal(t, 2, DefaultTraceConcurrency())
-	runtime.GOMAXPROCS(8)
-	require.Equal(t, 6, DefaultTraceConcurrency())
+	const gib = 1 << 30
+	for _, c := range []struct {
+		procs  int
+		memory uint64
+		want   int
+	}{
+		{procs: 1, memory: 16 * gib, want: 2},
+		{procs: 8, memory: 16 * gib, want: 6},
+		{procs: 64, memory: 16 * gib, want: 8},
+		{procs: 64, memory: 64 * gib, want: 32},
+		{procs: 8, memory: 1 * gib, want: 1},
+		{procs: 64, memory: 0, want: 62},
+	} {
+		require.Equal(t, c.want, traceConcurrency(c.procs, c.memory), "%d procs, %d bytes", c.procs, c.memory)
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(64))
+	require.Equal(t, traceConcurrency(64, estimate.TotalMemory()), DefaultTraceConcurrency())
 }

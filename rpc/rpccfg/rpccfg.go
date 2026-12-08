@@ -23,6 +23,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/erigontech/erigon/common/estimate"
 	"github.com/erigontech/erigon/db/datadir"
 )
 
@@ -79,10 +80,20 @@ type BaseApiConfig struct {
 	TraceConcurrency  int // trace_* and ots_traceTransaction requests traced at once, the rest wait; 0 = no limit
 }
 
-// DefaultTraceConcurrency is the default number of trace_* and ots_traceTransaction requests traced at once: the
-// cores less two, at least two, as reth does.
+// DefaultTraceConcurrency is the default number of trace_* and ots_traceTransaction requests traced at once.
 func DefaultTraceConcurrency() int {
-	return max(runtime.GOMAXPROCS(0)-2, 2)
+	return traceConcurrency(runtime.GOMAXPROCS(0), estimate.TotalMemory())
+}
+
+// traceConcurrency is the cores less two, at least two, as reth does, but at most one per four times DefaultTraceLimit
+// of memory: a request at the limit takes about three times it while it is answered, which leaves a quarter of the
+// memory to the node. A memory of 0 is unknown and leaves the cores.
+func traceConcurrency(procs int, memory uint64) int {
+	n := max(procs-2, 2)
+	if memory == 0 {
+		return n
+	}
+	return min(n, max(int(memory/(4*DefaultTraceLimit)), 1))
 }
 
 // EthApiConfig defines the configurable parameters for EthAPI
