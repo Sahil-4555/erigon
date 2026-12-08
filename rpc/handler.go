@@ -214,8 +214,9 @@ func isTraceCall(msg *jsonrpcMessage) bool {
 }
 
 // answerBatchCall runs one call of a batch and returns its answer, or nil when it needs none. The answer of a trace
-// call takes the place of what the call reserved in the bytes the batch holds; a notification keeps what it reserved,
-// and other answers are not counted, so the batch counts its trace calls the same whichever order they run in.
+// call takes the place of what the call reserved in the bytes the batch holds, and a notification keeps what it
+// reserved; other answers are not counted. An answer can take less than its call reserved, so near the limit whether
+// a batch passes it depends on which of its calls run at the same time.
 func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 	select {
 	case <-cp.ctx.Done():
