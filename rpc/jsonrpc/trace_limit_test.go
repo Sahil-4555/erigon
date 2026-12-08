@@ -256,7 +256,7 @@ func TestTraceMethodsLimitTraceSize(t *testing.T) {
 // trace_filter writes each transaction's traces as soon as they are traced. Where the answer streams to the client
 // (one HTTP call), only the transaction being traced counts; where the answer is held until it is complete (over
 // WebSocket, in process as over IPC, or in a batch), the traces already written count too. A batch holds every answer
-// until its last call, so its calls together stay within the limit, however many of them the server runs at once.
+// until its last call, so its trace calls together stay within the limit, however many of them the server runs at once.
 func TestTraceLimitHeldAnswer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow test")
@@ -320,20 +320,33 @@ func TestTraceLimitHeldAnswer(t *testing.T) {
 		for _, i := range []int{0, 2, 3} {
 			require.EqualError(t, mixed[i].Error, limitErr, "call %d of a mixed batch, batch concurrency %d", i, batchConcurrency)
 		}
+		// Only the answers of trace calls count, so a large answer of another call, given before or while a trace call
+		// runs, leaves the trace call all of the limit.
+		var alone, traced json.RawMessage
+		require.NoError(t, client.CallContext(t.Context(), &alone, "trace_transaction", c.smalls[1]))
+		bigServer, bigClient, closeBig := newTraceLimitClient(t, c, 3*len(alone)/2, batchConcurrency)
+		require.NoError(t, bigServer.RegisterName("big", bigAnswer{}))
+		big := []rpc.BatchElem{
+			{Method: "big_answer", Args: []any{len(alone)}, Result: new(string)},
+			{Method: "trace_transaction", Args: []any{c.smalls[1]}, Result: &traced},
+		}
+		require.NoError(t, bigClient.BatchCallContext(t.Context(), big))
+		require.NoError(t, big[0].Error, "batch concurrency %d", batchConcurrency)
+		require.NoError(t, big[1].Error, "batch concurrency %d", batchConcurrency)
+		require.Equal(t, alone, traced)
+		closeBig()
 		if batchConcurrency == 1 {
-			// The answers a batch holds count too, so a call other than a trace call that is answered first leaves the
-			// trace calls after it less of the limit. With calls at once, an answer counts from when it is given.
-			heldLimit := 3 * len(answer) / 2
-			heldServer, heldClient, closeHeld := newTraceLimitClient(t, c, heldLimit, batchConcurrency)
-			require.NoError(t, heldServer.RegisterName("big", bigAnswer{}))
-			held := []rpc.BatchElem{
-				{Method: "big_answer", Args: []any{len(answer)}, Result: new(string)},
+			// A trace call's answer takes the place of what it reserved: a vmTrace-only call counts the call frames it
+			// builds and then drops, and once it is answered the next trace call has the rest of the limit again.
+			_, handOff, closeHandOff := newTraceLimitClient(t, c, 5*len(alone)/4, batchConcurrency)
+			calls := []rpc.BatchElem{
+				{Method: "trace_call", Args: []any{c.call(c.inputs, traceLimitSmall/2), []string{TraceTypeVmTrace}}, Result: new(json.RawMessage)},
 				{Method: "trace_transaction", Args: []any{c.smalls[1]}, Result: new(json.RawMessage)},
 			}
-			require.NoError(t, heldClient.BatchCallContext(t.Context(), held))
-			require.NoError(t, held[0].Error)
-			require.EqualError(t, held[1].Error, newTraceBudget(context.Background(), heldLimit).err().Error())
-			closeHeld()
+			require.NoError(t, handOff.BatchCallContext(t.Context(), calls))
+			require.NoError(t, calls[0].Error)
+			require.NoError(t, calls[1].Error)
+			closeHandOff()
 		}
 		// A notification that passes the limit with the others refuses them too, and still gets no answer.
 		body := `[{"jsonrpc":"2.0","method":"trace_transaction","params":["` + c.smalls[0].Hex() + `"]},` +

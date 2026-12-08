@@ -355,9 +355,9 @@ const vmTraceOpSize = 120
 // without the trace type still builds the call frames it then drops. Many cheap calls can pass the same large memory
 // area, return into the same large window or run the same large code, so gas does not bound these copies. The
 // transactions of a block can be traced in parallel, so their tracers share it. A request in a batch reserves what it
-// keeps in the bytes the batch holds, which also count the batch's answers, so the whole batch stays within the limit
-// while its requests run at once; once one of them passes it, the batch is refused (rpc.BufferedAnswer). A nil budget
-// has no limit.
+// keeps in the bytes the batch holds, which also count the answers of its trace calls, so the whole batch stays within
+// the limit while its requests run at once; once one of them passes it, the batch is refused (rpc.BufferedAnswer). A
+// nil budget has no limit.
 type traceBudget struct {
 	used     atomic.Int64
 	limit    int64

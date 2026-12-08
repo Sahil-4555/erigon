@@ -264,7 +264,7 @@ func PeerInfoFromContext(ctx context.Context) PeerInfo {
 type bufferedAnswerKey struct{}
 
 // bufferedAnswer is the value of bufferedAnswerKey. In a batch with a trace call, held counts the bytes the batch
-// holds: its answers so far, and what its trace calls reserved for the traces they keep until each is answered.
+// holds for its trace calls: their answers so far, and what they reserved for the traces they keep until answered.
 // reserved counts the part of held that one trace call reserved, and refused keeps the error of a trace call that
 // passed --rpc.trace.limit. All are nil for a message answered alone, and reserved is nil for the batch itself.
 type bufferedAnswer struct {

@@ -329,7 +329,7 @@ Flags for configuring various RPC servers and their behavior. See [Interacting w
   * Set to `0` for no limit.
   * A request that waits `--rpc.evmtimeout` without a slot fails with `-32005` (server overloaded); a single HTTP request also gets status 503. The later calls of its batch do not wait again.
   * A client that does not read its answer keeps its slot until the write times out: `--http.timeouts.write` (30 minutes) over HTTP, 60 seconds over WebSocket, 10 minutes over IPC. A single HTTP call with streaming on gives its slot back before the last 256 KB are written.
-  * A batch is answered after its last request, so the limit applies to its trace calls together, with the answers it already holds. A batch whose trace calls together pass the limit while they run gets `-38026` on every trace call, as one request over the limit does; split such a batch into smaller ones.
+  * A batch is answered after its last request, so the limit applies to its trace calls together, with their answers it already holds. A batch whose trace calls together pass the limit while they run gets `-38026` on every trace call, as one request over the limit does; split such a batch into smaller ones.
 * `--rpc.allow-unprotected-txs`: Allows unprotected transactions via RPC.
   * Default: `false`
 * `--rpc.gethcompat`: Enables Geth-compatible storage iteration order for `debug_storageRangeAt` (results sorted by keccak256 hash). Disabled by default for performance.

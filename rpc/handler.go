@@ -213,9 +213,9 @@ func isTraceCall(msg *jsonrpcMessage) bool {
 	return strings.HasPrefix(msg.Method, "trace_") || msg.Method == "ots_traceTransaction"
 }
 
-// answerBatchCall runs one call of a batch and returns its answer, or nil when it needs none. In a batch with a trace
-// call, it adds the answer to the bytes the batch holds, in place of what a trace call reserved there. A notification
-// keeps what it reserved, so the batch counts its trace calls the same whichever order they run in.
+// answerBatchCall runs one call of a batch and returns its answer, or nil when it needs none. The answer of a trace
+// call takes the place of what the call reserved in the bytes the batch holds; a notification keeps what it reserved,
+// and other answers are not counted, so the batch counts its trace calls the same whichever order they run in.
 func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 	select {
 	case <-cp.ctx.Done():
@@ -238,12 +238,8 @@ func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 		res.writeTo(stream)
 	}
 	_ = stream.Flush()
-	if answer.held != nil && !msg.isNotification() {
-		size := int64(buf.Len())
-		if answer.reserved != nil {
-			size -= answer.reserved.Load()
-		}
-		answer.held.Add(size)
+	if answer.reserved != nil && !msg.isNotification() {
+		answer.held.Add(int64(buf.Len()) - answer.reserved.Load())
 	}
 	if buf.Len() == 0 {
 		return nil
