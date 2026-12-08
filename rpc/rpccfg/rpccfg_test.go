@@ -25,23 +25,28 @@ import (
 	"github.com/erigontech/erigon/common/estimate"
 )
 
-// The default follows reth's max(cores-2, 2), but gives one slot per 2 GiB of memory at most.
+// The default follows reth's max(cores-2, 2), but gives one slot per four times the trace limit of memory at most, so
+// one per 2 GiB at the default limit.
 func TestDefaultTraceConcurrency(t *testing.T) {
 	const gib = 1 << 30
 	for _, c := range []struct {
 		procs  int
 		memory uint64
+		limit  int
 		want   int
 	}{
-		{procs: 1, memory: 16 * gib, want: 2},
-		{procs: 8, memory: 16 * gib, want: 6},
-		{procs: 64, memory: 16 * gib, want: 8},
-		{procs: 64, memory: 64 * gib, want: 32},
-		{procs: 8, memory: 1 * gib, want: 1},
-		{procs: 64, memory: 0, want: 62},
+		{procs: 1, memory: 16 * gib, limit: DefaultTraceLimit, want: 2},
+		{procs: 8, memory: 16 * gib, limit: DefaultTraceLimit, want: 6},
+		{procs: 64, memory: 16 * gib, limit: DefaultTraceLimit, want: 8},
+		{procs: 64, memory: 64 * gib, limit: DefaultTraceLimit, want: 32},
+		{procs: 8, memory: 1 * gib, limit: DefaultTraceLimit, want: 1},
+		{procs: 64, memory: 0, limit: DefaultTraceLimit, want: 62},
+		{procs: 64, memory: 64 * gib, limit: 2 * gib, want: 8},
+		{procs: 64, memory: 64 * gib, limit: 128 << 20, want: 62},
+		{procs: 64, memory: 16 * gib, limit: 0, want: 8},
 	} {
-		require.Equal(t, c.want, traceConcurrency(c.procs, c.memory), "%d procs, %d bytes", c.procs, c.memory)
+		require.Equal(t, c.want, traceConcurrency(c.procs, c.memory, c.limit), "%d procs, %d bytes, limit %d", c.procs, c.memory, c.limit)
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(64))
-	require.Equal(t, traceConcurrency(64, estimate.TotalMemory()), DefaultTraceConcurrency())
+	require.Equal(t, traceConcurrency(64, estimate.TotalMemory(), 2*gib), DefaultTraceConcurrency(2*gib))
 }

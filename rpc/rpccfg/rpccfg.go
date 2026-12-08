@@ -80,20 +80,24 @@ type BaseApiConfig struct {
 	TraceConcurrency  int // trace_* and ots_traceTransaction requests traced at once, the rest wait; 0 = no limit
 }
 
-// DefaultTraceConcurrency is the default number of trace_* and ots_traceTransaction requests traced at once.
-func DefaultTraceConcurrency() int {
-	return traceConcurrency(runtime.GOMAXPROCS(0), estimate.TotalMemory())
+// DefaultTraceConcurrency is the default number of trace_* and ots_traceTransaction requests traced at once, for a
+// --rpc.trace.limit of limit bytes.
+func DefaultTraceConcurrency(limit int) int {
+	return traceConcurrency(runtime.GOMAXPROCS(0), estimate.TotalMemory(), limit)
 }
 
-// traceConcurrency is the cores less two, at least two, as reth does, but at most one per four times DefaultTraceLimit
-// of memory: a request at the limit takes about three times it while it is answered, which leaves a quarter of the
-// memory to the node. A memory of 0 is unknown and leaves the cores.
-func traceConcurrency(procs int, memory uint64) int {
+// traceConcurrency is the cores less two, at least two, as reth does, but at most one per four times limit of memory:
+// a request at the limit takes about three times it while it is answered, which leaves a quarter of the memory to the
+// node. A limit of 0, no limit, counts as DefaultTraceLimit. A memory of 0 is unknown and leaves the cores.
+func traceConcurrency(procs int, memory uint64, limit int) int {
 	n := max(procs-2, 2)
 	if memory == 0 {
 		return n
 	}
-	return min(n, max(int(memory/(4*DefaultTraceLimit)), 1))
+	if limit <= 0 {
+		limit = DefaultTraceLimit
+	}
+	return min(n, max(int(memory/(4*uint64(limit))), 1))
 }
 
 // EthApiConfig defines the configurable parameters for EthAPI

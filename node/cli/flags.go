@@ -520,6 +520,9 @@ func setEmbeddedRpcDaemon(ctx *cli.Command, cfg *nodecfg.Config, logger log.Logg
 	} else {
 		c.WebsocketSubscribeLogsChannelSize = 8192
 	}
+	if !ctx.IsSet(utils.RpcTraceConcurrency.Name) {
+		c.TraceConcurrency = rpccfg.DefaultTraceConcurrency(c.TraceLimit)
+	}
 
 	if c.Enabled {
 		if ctx.IsSet(utils.HttpCompressionFlag.Name) {

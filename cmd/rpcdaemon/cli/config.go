@@ -214,6 +214,9 @@ func RootCommand() (*cobra.Command, *httpcfg.HttpCfg) {
 		if cfg.TxPoolApiAddr == "" {
 			cfg.TxPoolApiAddr = cfg.PrivateApiAddr
 		}
+		if !cmd.Flags().Changed(utils.RpcTraceConcurrency.Name) {
+			cfg.TraceConcurrency = rpccfg.DefaultTraceConcurrency(cfg.TraceLimit)
+		}
 		return nil
 	}
 	rootCmd.PersistentPostRunE = func(cmd *cobra.Command, args []string) error {
