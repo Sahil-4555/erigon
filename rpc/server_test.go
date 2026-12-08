@@ -23,6 +23,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -226,14 +227,16 @@ func TestServerCancelCallsOnDisconnect(t *testing.T) {
 	svc.awaitDone(t)
 }
 
-// tokenService takes a token of sem in each call, as a trace method takes its slot, and reports how many are taken.
+// tokenService takes a token of sem in each call, waiting at most wait, as a trace method takes its slot, and reports
+// how many are taken.
 type tokenService struct {
 	sem   chan struct{}
 	taken chan struct{}
+	wait  time.Duration
 }
 
 func (s *tokenService) Take(ctx context.Context) (int, error) {
-	if _, err := TakeUntilAnswered(ctx, s.sem, time.Minute); err != nil {
+	if _, err := TakeUntilAnswered(ctx, s.sem, s.wait); err != nil {
 		return 0, err
 	}
 	s.taken <- struct{}{}
@@ -241,13 +244,15 @@ func (s *tokenService) Take(ctx context.Context) (int, error) {
 }
 
 // A token of TakeUntilAnswered stays taken until the answer is written, the calls of a batch share one, a direct call
-// gives its token back with release, and a call waits for a token no longer than its wait or its ctx.
+// gives its token back with release, and a call waits for a token no longer than its wait or its ctx, and only once
+// in a message.
 func TestTakeUntilAnswered(t *testing.T) {
 	t.Parallel()
-	svc := &tokenService{sem: make(chan struct{}, 1), taken: make(chan struct{}, 2)}
+	svc := &tokenService{sem: make(chan struct{}, 1), taken: make(chan struct{}, 2), wait: time.Minute}
 	server := NewServer(50, false /* traceRequests */, false /* debugSingleRequests */, true, log.New(), 100)
 	defer server.Stop()
 	require.NoError(t, server.RegisterName("test", svc))
+	require.NoError(t, server.RegisterName("short", &tokenService{sem: svc.sem, wait: 100 * time.Millisecond}))
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
 	go server.ServeCodec(NewCodec(serverConn))
@@ -276,6 +281,18 @@ func TestTakeUntilAnswered(t *testing.T) {
 	release, err := TakeUntilAnswered(context.Background(), svc.sem, time.Minute)
 	require.NoError(t, err)
 	require.Len(t, svc.sem, 1)
+	// Ten calls that each waited 100 ms would take a second.
+	calls := make([]string, 10)
+	for i := range calls {
+		calls[i] = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"short_take"}`, i)
+	}
+	start := time.Now()
+	_, err = io.WriteString(clientConn, "["+strings.Join(calls, ",")+"]\n")
+	require.NoError(t, err)
+	answer, err = answers.ReadString('\n')
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), 900*time.Millisecond)
+	require.Equal(t, len(calls), strings.Count(answer, ErrTokenTimeout.Error()), answer)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 	_, err = TakeUntilAnswered(ctx, svc.sem, time.Minute)

@@ -282,9 +282,11 @@ func BufferedAnswer(ctx context.Context) (held *atomic.Int64, buffered bool) {
 type heldKey struct{}
 
 // heldToken is the semaphore token the calls of one message took with TakeUntilAnswered; sem is nil until one did.
+// waitedOut is set once a call of the message waited out its wait, so the later calls do not wait again.
 type heldToken struct {
-	mu  sync.Mutex
-	sem chan struct{}
+	mu        sync.Mutex
+	sem       chan struct{}
+	waitedOut bool
 }
 
 // ErrTokenTimeout is the error of TakeUntilAnswered when sem stayed full for the whole wait.
@@ -295,7 +297,8 @@ var ErrTokenTimeout = errors.New("no token came free within the wait")
 // a single HTTP call that streams its answer flushes the last part of it, up to jsonstream.FlushThreshold, afterwards.
 // The calls of one message, such as those of a batch, share one token. A call that answers no message, such as a
 // direct Go call, gives the token back with release; for a message release does nothing. A nil sem takes nothing. It
-// fails with ErrTokenTimeout when the wait ends first, or with the error of ctx when ctx does.
+// fails with ErrTokenTimeout when the wait ends first, or with the error of ctx when ctx does. Once a call of a message
+// waited out its wait, the later calls of the message take a free token but do not wait.
 func TakeUntilAnswered(ctx context.Context, sem chan struct{}, wait time.Duration) (release func(), err error) {
 	if sem == nil {
 		return func() {}, nil
@@ -311,11 +314,17 @@ func TakeUntilAnswered(ctx context.Context, sem chan struct{}, wait time.Duratio
 	select {
 	case sem <- struct{}{}:
 	default:
+		if held != nil && held.waitedOut {
+			return nil, ErrTokenTimeout
+		}
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		select {
 		case sem <- struct{}{}:
 		case <-timer.C:
+			if held != nil {
+				held.waitedOut = true
+			}
 			return nil, ErrTokenTimeout
 		case <-ctx.Done():
 			return nil, ctx.Err()
