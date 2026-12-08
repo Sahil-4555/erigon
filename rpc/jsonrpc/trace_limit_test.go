@@ -218,7 +218,7 @@ func TestTraceMethodsLimitTraceSize(t *testing.T) {
 	_, err = api.CallMany(ctx, json.RawMessage("["+string(half)+"]"), nil, nil, nil)
 	require.NoError(t, err)
 
-	raw := c.sign(t, c.nonce, traceLimitOver)
+	raw := c.sign(t, c.inputs, c.nonce, traceLimitOver)
 	_, err = api.RawTransaction(ctx, raw, []string{TraceTypeTrace})
 	requireTraceLimit(t, err, "trace_rawTransaction")
 
@@ -251,6 +251,68 @@ func TestTraceMethodsLimitTraceSize(t *testing.T) {
 	res, err = newTraceLimitAPI(c.m, 0).Call(ctx, c.call(c.inputs, traceLimitOver), []string{TraceTypeTrace}, nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, res.Trace, traceLimitOver+1)
+}
+
+// Each method counts the stateDiff of a transaction once it is built, with the traces it keeps. A diff of storerSlots
+// storage slots passes a limit that its trace fits in, and a trace_callMany passes one only with the diffs of its calls
+// together.
+func TestTraceMethodsLimitStateDiff(t *testing.T) {
+	c := newTraceLimitChain(t)
+	ctx := context.Background()
+	const limit = 4096
+	api := newTraceLimitAPI(c.m, limit)
+	overLimit := newTraceBudget(ctx, limit).err()
+	trace, all := []string{TraceTypeTrace}, []string{TraceTypeTrace, TraceTypeStateDiff}
+
+	// 400 storage slots: about 91 KB of stateDiff for a trace of one frame.
+	gas := hexutil.Uint64(10_000_000)
+	slots := c.call(c.storer, 400)
+	slots.Gas = &gas
+	_, err := api.Call(ctx, slots, trace, nil, nil, nil)
+	require.NoError(t, err)
+	_, err = api.Call(ctx, slots, all, nil, nil, nil)
+	require.Equal(t, overLimit, err, "trace_call")
+	res, err := newTraceLimitAPI(c.m, 0).Call(ctx, slots, all, nil, nil, nil)
+	require.NoError(t, err)
+	encoded, err := json.Marshal(res.StateDiff)
+	require.NoError(t, err)
+	kept := (&StateDiff{sdMap: res.StateDiff}).keptBytes()
+	require.LessOrEqual(t, len(encoded), kept)
+	require.Greater(t, len(encoded), kept*9/10)
+
+	// The chain holds the first storerSlots slots, so a transaction to the next ones writes storerSlots new ones.
+	raw := c.sign(t, c.storer, c.nonce, 2*storerSlots)
+	_, err = api.RawTransaction(ctx, raw, trace)
+	require.NoError(t, err)
+	_, err = api.RawTransaction(ctx, raw, all)
+	require.Equal(t, overLimit, err, "trace_rawTransaction")
+	_, err = api.ReplayTransaction(ctx, c.stores, trace, nil)
+	require.NoError(t, err)
+	_, err = api.ReplayTransaction(ctx, c.stores, all, nil)
+	require.Equal(t, overLimit, err, "trace_replayTransaction")
+	block := rpc.BlockNumber(c.storesBlock)
+	_, err = api.ReplayBlockTransactions(ctx, rpc.BlockNumberOrHash{BlockNumber: &block}, trace, nil)
+	require.NoError(t, err)
+	_, err = api.ReplayBlockTransactions(ctx, rpc.BlockNumberOrHash{BlockNumber: &block}, all, nil)
+	require.Equal(t, overLimit, err, "trace_replayBlockTransactions")
+
+	// Each call writes storerSlots new slots, about 7.5 KB of stateDiff: one fits in a limit of 12 KiB, two do not.
+	api = newTraceLimitAPI(c.m, 12<<10)
+	many := func(traceTypes []string, calls ...int) json.RawMessage {
+		var items []any
+		for _, n := range calls {
+			items = append(items, []any{c.call(c.storer, n), traceTypes})
+		}
+		encoded, err := json.Marshal(items)
+		require.NoError(t, err)
+		return encoded
+	}
+	_, err = api.CallMany(ctx, many(all, 2*storerSlots), nil, nil, nil)
+	require.NoError(t, err)
+	_, err = api.CallMany(ctx, many(trace, 2*storerSlots, 3*storerSlots), nil, nil, nil)
+	require.NoError(t, err)
+	_, err = api.CallMany(ctx, many(all, 2*storerSlots, 3*storerSlots), nil, nil, nil)
+	require.Equal(t, newTraceBudget(ctx, 12<<10).err(), err, "trace_callMany")
 }
 
 // trace_filter writes each transaction's traces as soon as they are traced. Where the answer streams to the client
@@ -539,6 +601,39 @@ func TestParityTraceKeptBytes(t *testing.T) {
 	require.Equal(t, budget.used.Load(), int64(n))
 }
 
+// keptBytes counts a stateDiff at least at its encoded size: an account at the largest change of its balance, code and
+// nonce, a changed storage slot, and two bytes for every byte of code, whether changed or created.
+func TestStateDiffKeptBytes(t *testing.T) {
+	most := new(uint256.Int).SetAllOne()
+	changed := &StateDiffAccount{
+		Balance: map[string]*StateDiffBalance{"*": {From: (*hexutil.U256)(most), To: (*hexutil.U256)(most)}},
+		Code:    map[string]*StateDiffCode{"*": {From: []byte{1, 2}, To: []byte{3, 4, 5}}},
+		Nonce:   map[string]*StateDiffNonce{"*": {From: hexutil.Uint64(^uint64(0)), To: hexutil.Uint64(^uint64(0))}},
+		Storage: map[common.Hash]map[string]any{},
+	}
+	alone := &StateDiff{sdMap: map[accounts.Address]*StateDiffAccount{accounts.ZeroAddress: changed}}
+	encoded, err := json.Marshal(alone.sdMap)
+	require.NoError(t, err)
+	require.Equal(t, stateDiffAccountSize+2*(2+3), alone.keptBytes())
+	require.Equal(t, len(encoded), alone.keptBytes())
+
+	changed.Storage[common.Hash{1}] = map[string]any{"*": &StateDiffStorage{From: common.Hash{2}, To: most.Bytes32()}}
+	created := &StateDiffAccount{
+		Balance: map[string]*hexutil.U256{"+": (*hexutil.U256)(most)},
+		Code:    map[string]hexutil.Bytes{"+": {6, 7, 8, 9}},
+		Nonce:   map[string]hexutil.Uint64{"+": 1},
+		Storage: map[common.Hash]map[string]any{},
+	}
+	sd := &StateDiff{sdMap: map[accounts.Address]*StateDiffAccount{
+		accounts.ZeroAddress:                      changed,
+		accounts.InternAddress(common.Address{1}): created,
+	}}
+	encoded, err = json.Marshal(sd.sdMap)
+	require.NoError(t, err)
+	require.Equal(t, 2*stateDiffAccountSize+stateDiffSlotSize+2*(2+3)+2*4, sd.keptBytes())
+	require.LessOrEqual(t, len(encoded), sd.keptBytes())
+}
+
 // testTraceLimit is the limit of the tests, whatever the default of --rpc.trace.limit is.
 const testTraceLimit = 128 << 20
 
@@ -645,21 +740,26 @@ func keptTraceBytes(r *TraceCallResult) int64 {
 }
 
 // traceLimitChain has two contracts that make as many calls as the first word of their input says: inputs passes
-// traceLimitData bytes of memory to each call, windows gives each call an output window of traceLimitData bytes. It
-// mines a transaction of traceLimitOver calls to inputs, then a block of two transactions of traceLimitHalf calls, then
-// one of two transactions of traceLimitSmall calls, then an empty block, so that the blocks of two are traced in
-// parallel.
+// traceLimitData bytes of memory to each call, windows gives each call an output window of traceLimitData bytes. A
+// third, storer, writes as many storage slots as the first word of its input says. It mines a transaction of
+// traceLimitOver calls to inputs, then a block of two transactions of traceLimitHalf calls, then one of two
+// transactions of traceLimitSmall calls, then an empty block, so that the blocks of two are traced in parallel, then a
+// transaction that writes storerSlots slots.
 type traceLimitChain struct {
 	*baseFeeTestChain
-	inputs, windows common.Address
-	over            common.Hash
-	halves          []common.Hash
-	smalls          []common.Hash
-	overBlock       uint64
-	halvesBlock     uint64
-	smallsBlock     uint64
-	nonce           uint64
+	inputs, windows, storer common.Address
+	over, stores            common.Hash
+	halves                  []common.Hash
+	smalls                  []common.Hash
+	overBlock               uint64
+	halvesBlock             uint64
+	smallsBlock             uint64
+	storesBlock             uint64
+	nonce                   uint64
 }
+
+// storerSlots storage slots take most of the gas of a traceLimitChain transaction.
+const storerSlots = 30
 
 func newTraceLimitChain(t *testing.T) *traceLimitChain {
 	t.Helper()
@@ -669,20 +769,22 @@ func newTraceLimitChain(t *testing.T) *traceLimitChain {
 	c := &traceLimitChain{
 		inputs:  common.HexToAddress("0x00000000000000000000000000000000cafe1001"),
 		windows: common.HexToAddress("0x00000000000000000000000000000000cafe1002"),
+		storer:  common.HexToAddress("0x00000000000000000000000000000000cafe1003"),
 	}
 	cfg := chain.TestChainOsakaConfig.Copy()
 	m := execmoduletester.New(t, execmoduletester.WithGenesisSpec(&types.Genesis{Config: cfg, Alloc: types.GenesisAlloc{
 		bank:      {Balance: new(big.Int).Exp(big.NewInt(10), big.NewInt(20), nil)},
 		c.inputs:  {Code: callLoop(traceLimitData, 0)},
 		c.windows: {Code: callLoop(0, traceLimitData)},
+		c.storer:  {Code: storeLoop()},
 	}}), execmoduletester.WithKey(bankKey))
 	c.baseFeeTestChain = &baseFeeTestChain{m: m, bankKey: bankKey, bankAddress: bank, signer: types.LatestSignerForChainID(cfg.ChainID), head: m.Genesis}
 
-	mine := func(calls ...int) (uint64, []common.Hash) {
+	mine := func(to common.Address, calls ...int) (uint64, []common.Hash) {
 		var hashes []common.Hash
 		pack := c.mineBlock(t, func(block *blockgen.BlockGen) {
 			for _, n := range calls {
-				txn, err := types.SignTx(c.tx(block.TxNonce(bank), n), *c.signer, bankKey)
+				txn, err := types.SignTx(c.tx(to, block.TxNonce(bank), n), *c.signer, bankKey)
 				require.NoError(t, err)
 				block.AddTx(txn)
 				hashes = append(hashes, txn.Hash())
@@ -691,22 +793,24 @@ func newTraceLimitChain(t *testing.T) *traceLimitChain {
 		c.nonce += uint64(len(calls))
 		return pack.TopBlock.NumberU64(), hashes
 	}
-	var over []common.Hash
-	c.overBlock, over = mine(traceLimitOver)
+	var over, stores []common.Hash
+	c.overBlock, over = mine(c.inputs, traceLimitOver)
 	c.over = over[0]
-	c.halvesBlock, c.halves = mine(traceLimitHalf, traceLimitHalf)
-	c.smallsBlock, c.smalls = mine(traceLimitSmall, traceLimitSmall)
-	mine()
+	c.halvesBlock, c.halves = mine(c.inputs, traceLimitHalf, traceLimitHalf)
+	c.smallsBlock, c.smalls = mine(c.inputs, traceLimitSmall, traceLimitSmall)
+	mine(c.inputs)
+	c.storesBlock, stores = mine(c.storer, storerSlots)
+	c.stores = stores[0]
 	return c
 }
 
-func (c *traceLimitChain) tx(nonce uint64, calls int) types.Transaction {
-	return types.NewTransaction(nonce, c.inputs, new(uint256.Int), 1_000_000, uint256.NewInt(1_000_000_000), traceLimitWord(calls))
+func (c *traceLimitChain) tx(to common.Address, nonce uint64, calls int) types.Transaction {
+	return types.NewTransaction(nonce, to, new(uint256.Int), 1_000_000, uint256.NewInt(1_000_000_000), traceLimitWord(calls))
 }
 
-func (c *traceLimitChain) sign(t *testing.T, nonce uint64, calls int) hexutil.Bytes {
+func (c *traceLimitChain) sign(t *testing.T, to common.Address, nonce uint64, calls int) hexutil.Bytes {
 	t.Helper()
-	txn, err := types.SignTx(c.tx(nonce, calls), *c.signer, c.bankKey)
+	txn, err := types.SignTx(c.tx(to, nonce, calls), *c.signer, c.bankKey)
 	require.NoError(t, err)
 	var raw bytes.Buffer
 	require.NoError(t, txn.MarshalBinary(&raw))
@@ -730,6 +834,15 @@ func callLoop(inSize, outSize int) []byte {
 	p, loop := p.Jumpdest()
 	p.Call(nil, 0xdead, 0, 0, inSize, 0, outSize).Op(vm.POP)
 	p.Push(1).Op(vm.SWAP1, vm.SUB, vm.DUP1).Push(loop).Op(vm.JUMPI)
+	return p.Op(vm.STOP).Bytes()
+}
+
+// storeLoop returns code that writes as many storage slots as the first word of its input says, at least one, each with
+// its own number.
+func storeLoop() []byte {
+	p := program.New().Push(0).Op(vm.CALLDATALOAD)
+	p, loop := p.Jumpdest()
+	p.Op(vm.DUP1, vm.DUP1, vm.SSTORE).Push(1).Op(vm.SWAP1, vm.SUB, vm.DUP1).Push(loop).Op(vm.JUMPI)
 	return p.Op(vm.STOP).Bytes()
 }
 

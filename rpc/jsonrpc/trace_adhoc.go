@@ -348,16 +348,23 @@ const traceFrameSize = 320
 // vmTraceOpSize is the encoded size of a vmTrace operation without its stack values, memory and storage write.
 const vmTraceOpSize = 120
 
+// stateDiffAccountSize is the most a stateDiff account takes encoded without its code and storage: its address and a
+// change of its balance, code and nonce.
+const stateDiffAccountSize = 336
+
+// stateDiffSlotSize is the most a changed storage slot of a stateDiff takes encoded.
+const stateDiffSlotSize = 227
+
 // traceBudget bounds the traces that one request holds in memory at once to --rpc.trace.limit bytes, counted about as
 // the result encodes them: traceFrameSize for every call frame, two bytes for every level of its trace address,
-// vmTraceOpSize for every vmTrace operation, and the hex of every input, output, code, memory copy, stack value and
-// storage write they keep. The count can be above the answer: vmTraceOpSize is above most operations, and a request
-// without the trace type still builds the call frames it then drops. Many cheap calls can pass the same large memory
-// area, return into the same large window or run the same large code, so gas does not bound these copies. The
-// transactions of a block can be traced in parallel, so their tracers share it. A request in a batch reserves what it
-// keeps in the bytes the batch holds, which also count the answers of its trace calls, so the whole batch stays within
-// the limit while its requests run at once; once one of them passes it, the batch is refused (rpc.BufferedAnswer). A
-// nil budget has no limit.
+// vmTraceOpSize for every vmTrace operation, the hex of every input, output, code, memory copy, stack value and storage
+// write they keep, and the stateDiff of each transaction once it is built (StateDiff.keptBytes). The count can be above
+// the answer: vmTraceOpSize is above most operations, and a request without the trace type still builds the call frames
+// it then drops. Many cheap calls can pass the same large memory area, return into the same large window or run the
+// same large code, so gas does not bound these copies. The transactions of a block can be traced in parallel, so their
+// tracers share it. A request in a batch reserves what it keeps in the bytes the batch holds, which also count the
+// answers of its trace calls, so the whole batch stays within the limit while its requests run at once; once one of
+// them passes it, the batch is refused (rpc.BufferedAnswer). A nil budget has no limit.
 type traceBudget struct {
 	used     atomic.Int64
 	limit    int64
@@ -1138,7 +1145,8 @@ func (ot *OeTracer) Stop(err error) {}
 
 // Implements execution/state/StateWriter to provide state diffs
 type StateDiff struct {
-	sdMap map[accounts.Address]*StateDiffAccount
+	sdMap  map[accounts.Address]*StateDiffAccount
+	budget *traceBudget // Counts the diff once CompareStates has built it; nil has no limit
 }
 
 func (sd *StateDiff) UpdateAccountData(address accounts.Address, original, account *accounts.Account) error {
@@ -1324,7 +1332,30 @@ func (sd *StateDiff) CompareStates(initialTs, ts *state.TransactionState) error 
 	for _, addr := range toRemove {
 		delete(sd.sdMap, addr)
 	}
+	if !sd.budget.reserve(sd.keptBytes()) {
+		return sd.budget.err()
+	}
 	return nil
+}
+
+// keptBytes counts the diff as the tracers count what they keep: stateDiffAccountSize for every account,
+// stateDiffSlotSize for every storage slot, and two bytes for every byte of code it shows.
+func (sd *StateDiff) keptBytes() int {
+	n := 0
+	for _, account := range sd.sdMap {
+		n += stateDiffAccountSize + stateDiffSlotSize*len(account.Storage)
+		switch code := account.Code.(type) {
+		case map[string]*StateDiffCode:
+			for _, change := range code {
+				n += 2 * (len(change.From) + len(change.To))
+			}
+		case map[string]hexutil.Bytes:
+			for _, c := range code {
+				n += 2 * len(c)
+			}
+		}
+	}
+	return n
 }
 
 func parseTraceTypes(traceTypes []string) (trace, stateDiff, vmTrace bool, err error) {
@@ -1665,7 +1696,7 @@ func (api *TraceAPIImpl) Call(ctx context.Context, args TraceCallParam, traceTyp
 	if traceTypeStateDiff {
 		sdMap := make(map[accounts.Address]*StateDiffAccount)
 		traceResult.StateDiff = sdMap
-		sd := &StateDiff{sdMap: sdMap}
+		sd := &StateDiff{sdMap: sdMap, budget: ot.budget}
 		if err := ethapi.EndCallTx(ts, evm.ChainRules(), sd); err != nil {
 			return nil, err
 		}
@@ -1925,7 +1956,7 @@ func (api *TraceAPIImpl) doCallBlock(ctx context.Context, dbtx kv.Tx, stateReade
 			cloneReader = state.NewCachedReader(stateReader, cloneCache)
 			sdMap := make(map[accounts.Address]*StateDiffAccount)
 			traceResult.StateDiff = sdMap
-			sd = &StateDiff{sdMap: sdMap}
+			sd = &StateDiff{sdMap: sdMap, budget: budget}
 		}
 
 		cur := state.AcquireExec(cachedReader, bs, blockCtx.BlockNumber, txIndex)
@@ -2072,7 +2103,7 @@ func (api *TraceAPIImpl) doCall(ctx context.Context, dbtx kv.Tx, stateReader sta
 		}
 		sdMap := make(map[accounts.Address]*StateDiffAccount)
 		traceResult.StateDiff = sdMap
-		sd = &StateDiff{sdMap: sdMap}
+		sd = &StateDiff{sdMap: sdMap, budget: budget}
 	}
 
 	cur := state.AcquireExec(state.NewCachedReader(stateReader, stateCache), nil, blockCtx.BlockNumber, txIndex)
@@ -2332,7 +2363,7 @@ func (api *TraceAPIImpl) RawTransaction(ctx context.Context, encodedTx hexutil.B
 	if traceTypeStateDiff {
 		sdMap := make(map[accounts.Address]*StateDiffAccount)
 		traceResult.StateDiff = sdMap
-		sd := &StateDiff{sdMap: sdMap}
+		sd := &StateDiff{sdMap: sdMap, budget: ot.budget}
 		if err := ethapi.EndCallTx(ts, evm.ChainRules(), sd); err != nil {
 			return nil, err
 		}
