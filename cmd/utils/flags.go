@@ -457,7 +457,7 @@ var (
 	}
 	RpcTraceLimit = cli.IntFlag{
 		Name:  "rpc.trace.limit",
-		Usage: "Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; a batch shares one limit with the answers it holds; a request past it gets an error. A block's traces grow with its gas. 0 = no limit",
+		Usage: "Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted as the node builds them, an estimate that can be above the answer (vmTrace operations about 21% above, and the call frames a vmTrace-only request builds and then drops); a request past it gets an error, and so does every trace call of a batch whose trace calls together pass it while they run. A block's traces grow with its gas. 0 = no limit",
 		Value: rpccfg.DefaultTraceLimit,
 	}
 	RpcTraceConcurrency = cli.IntFlag{
