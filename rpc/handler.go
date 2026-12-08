@@ -96,7 +96,7 @@ type handler struct {
 type callProc struct {
 	ctx       context.Context
 	notifiers []*RemoteNotifier
-	held      heldTokens // the tokens of TakeUntilAnswered, given back once the message is answered
+	held      heldToken // the token of TakeUntilAnswered, given back once the message is answered
 }
 
 func HandleError(err error, stream *jsonstream.Stream) {
@@ -229,7 +229,7 @@ func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 	if buf.Len() == 0 {
 		return nil
 	}
-	if held := HeldAnswers(cp.ctx); held != nil {
+	if held, _ := BufferedAnswer(cp.ctx); held != nil {
 		held.Add(int64(buf.Len()))
 	}
 	return buf.Bytes()
@@ -262,7 +262,7 @@ func (h *handler) handleBatch(msgs []*jsonrpcMessage, done func()) {
 
 	// Calls may block indefinitely, so they go to a goroutine unless the caller waits anyway:
 	h.startCallProc(func(cp *callProc) {
-		cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, new(atomic.Int64))
+		cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, bufferedAnswer{held: new(atomic.Int64)})
 		// Answers go to their request's slot, because the reply order must match the request order.
 		answersWithNils := make([][]byte, len(calls))
 		if hasInOrderCall(calls) {
@@ -362,7 +362,7 @@ func (h *handler) handleMsg(msg *jsonrpcMessage, stream *jsonstream.Stream, done
 	}
 	h.startCallProc(func(cp *callProc) {
 		if stream == nil {
-			cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, (*atomic.Int64)(nil))
+			cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, bufferedAnswer{})
 			h.answerBuffered(cp, msg)
 		} else {
 			h.answerInto(cp, msg, stream)
@@ -548,7 +548,7 @@ func (h *handler) startCallProc(fn func(*callProc), done func()) {
 	})
 }
 
-// runCallProc runs fn, which answers one message, and then gives back the tokens its calls took with
+// runCallProc runs fn, which answers one message, and then gives back the token its calls took with
 // TakeUntilAnswered.
 func runCallProc(ctx context.Context, fn func(*callProc)) {
 	cp := &callProc{}

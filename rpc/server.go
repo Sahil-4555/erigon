@@ -23,7 +23,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -261,32 +260,31 @@ func PeerInfoFromContext(ctx context.Context) PeerInfo {
 	return info
 }
 
-// bufferedAnswerKey marks a call whose answer is held in memory until it is complete. Its value is the *atomic.Int64
-// of HeldAnswers: a counter shared by the calls of a batch, or nil for a call answered alone.
+// bufferedAnswerKey marks a call whose answer is held in memory until it is complete. Its value is a bufferedAnswer.
 type bufferedAnswerKey struct{}
 
-// AnswerBuffered reports whether the answer of the call is held in memory until it is complete: in a batch, over
+// bufferedAnswer is the value of bufferedAnswerKey: held counts the bytes of the answers the call's batch already
+// holds, and is nil for a call answered alone.
+type bufferedAnswer struct {
+	held *atomic.Int64
+}
+
+// BufferedAnswer reports whether the answer of the call is held in memory until it is complete: in a batch, over
 // WebSocket or IPC, in process, or over HTTP with streaming off. A single HTTP call with streaming on writes its answer
-// through to the client instead.
-func AnswerBuffered(ctx context.Context) bool {
-	_, buffered := ctx.Value(bufferedAnswerKey{}).(*atomic.Int64)
-	return buffered
+// through to the client instead. In a batch, held returns the bytes of the answers that the batch already holds: it
+// is written after its last call, so it holds every answer until then. Outside a batch held is nil.
+func BufferedAnswer(ctx context.Context) (held *atomic.Int64, buffered bool) {
+	answer, buffered := ctx.Value(bufferedAnswerKey{}).(bufferedAnswer)
+	return answer.held, buffered
 }
 
-// HeldAnswers returns the bytes of the answers that the call's batch already holds, or nil when the call is not part of
-// a batch. A batch is written after its last call, so it holds every answer until then.
-func HeldAnswers(ctx context.Context) *atomic.Int64 {
-	held, _ := ctx.Value(bufferedAnswerKey{}).(*atomic.Int64)
-	return held
-}
-
-// heldKey carries the *heldTokens of the message being answered.
+// heldKey carries the *heldToken of the message being answered.
 type heldKey struct{}
 
-// heldTokens are the semaphore tokens the calls of one message took with TakeUntilAnswered.
-type heldTokens struct {
-	mu   sync.Mutex
-	sems []chan struct{}
+// heldToken is the semaphore token the calls of one message took with TakeUntilAnswered; sem is nil until one did.
+type heldToken struct {
+	mu  sync.Mutex
+	sem chan struct{}
 }
 
 // TakeUntilAnswered takes a token of sem for the message being answered, waiting while sem is full, and keeps it until
@@ -298,11 +296,11 @@ func TakeUntilAnswered(ctx context.Context, sem chan struct{}) (release func(), 
 	if sem == nil {
 		return func() {}, nil
 	}
-	held, _ := ctx.Value(heldKey{}).(*heldTokens)
+	held, _ := ctx.Value(heldKey{}).(*heldToken)
 	if held != nil {
 		held.mu.Lock()
 		defer held.mu.Unlock()
-		if slices.Contains(held.sems, sem) {
+		if held.sem != nil {
 			return func() {}, nil
 		}
 	}
@@ -314,13 +312,13 @@ func TakeUntilAnswered(ctx context.Context, sem chan struct{}) (release func(), 
 	if held == nil {
 		return func() { <-sem }, nil
 	}
-	held.sems = append(held.sems, sem)
+	held.sem = sem
 	return func() {}, nil
 }
 
-// release gives back the tokens of a message once its answer is sent.
-func (held *heldTokens) release() {
-	for _, sem := range held.sems {
-		<-sem
+// release gives back the token of a message once its answer is sent.
+func (held *heldToken) release() {
+	if held.sem != nil {
+		<-held.sem
 	}
 }

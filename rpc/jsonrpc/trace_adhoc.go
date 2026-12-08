@@ -358,7 +358,7 @@ const vmTraceOpSize = 120
 type traceBudget struct {
 	used  atomic.Int64
 	limit int64
-	held  *atomic.Int64 // Bytes of the answers the request's batch already holds (rpc.HeldAnswers); nil outside a batch
+	held  *atomic.Int64 // Bytes of the answers the request's batch already holds (rpc.BufferedAnswer); nil outside a batch
 }
 
 // newTraceBudget returns a budget of limit bytes for the request of ctx, or nil when limit is 0.
@@ -366,7 +366,8 @@ func newTraceBudget(ctx context.Context, limit int) *traceBudget {
 	if limit <= 0 {
 		return nil
 	}
-	return &traceBudget{limit: int64(limit), held: rpc.HeldAnswers(ctx)}
+	held, _ := rpc.BufferedAnswer(ctx)
+	return &traceBudget{limit: int64(limit), held: held}
 }
 
 // acquireTraceSlot waits until fewer than --rpc.trace.concurrency trace requests run, then takes a slot for this
