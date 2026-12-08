@@ -226,7 +226,8 @@ func TestServerCancelCallsOnDisconnect(t *testing.T) {
 	svc.awaitDone(t)
 }
 
-// tokenService takes a token of sem in each call, as a trace method takes its slot, and reports how many are taken.
+// tokenService takes a token of sem in each call, as a trace method takes its slot, and reports how many are taken. It
+// is registered as trace, since only trace calls carry the token their message holds (isTraceCall).
 type tokenService struct {
 	sem   chan struct{}
 	taken chan struct{}
@@ -248,7 +249,7 @@ func TestTakeUntilAnswered(t *testing.T) {
 	svc := &tokenService{sem: make(chan struct{}, 1), taken: make(chan struct{}, 2)}
 	server := NewServer(50, false /* traceRequests */, false /* debugSingleRequests */, true, log.New(), 100)
 	defer server.Stop()
-	require.NoError(t, server.RegisterName("test", svc))
+	require.NoError(t, server.RegisterName("trace", svc))
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
 	go server.ServeCodec(NewCodec(serverConn))
@@ -256,7 +257,7 @@ func TestTakeUntilAnswered(t *testing.T) {
 	require.NoError(t, clientConn.SetDeadline(time.Now().Add(5*time.Second)))
 
 	// The pipe holds no answer that is not read, so the method has returned while its answer waits to be written.
-	_, err := io.WriteString(clientConn, `{"jsonrpc":"2.0","id":1,"method":"test_take"}`+"\n")
+	_, err := io.WriteString(clientConn, `{"jsonrpc":"2.0","id":1,"method":"trace_take"}`+"\n")
 	require.NoError(t, err)
 	<-svc.taken
 	time.Sleep(50 * time.Millisecond)
@@ -267,7 +268,7 @@ func TestTakeUntilAnswered(t *testing.T) {
 	require.Eventually(t, func() bool { return len(svc.sem) == 0 }, 5*time.Second, time.Millisecond)
 
 	// With one token, a second call of the batch would wait forever unless the calls share it.
-	_, err = io.WriteString(clientConn, `[{"jsonrpc":"2.0","id":2,"method":"test_take"},{"jsonrpc":"2.0","id":3,"method":"test_take"}]`+"\n")
+	_, err = io.WriteString(clientConn, `[{"jsonrpc":"2.0","id":2,"method":"trace_take"},{"jsonrpc":"2.0","id":3,"method":"trace_take"}]`+"\n")
 	require.NoError(t, err)
 	answer, err = answers.ReadString('\n')
 	require.NoError(t, err)
@@ -300,4 +301,50 @@ func TestTakeUntilAnswered(t *testing.T) {
 	release, err = TakeUntilAnswered(context.Background(), nil, time.Minute)
 	require.NoError(t, err)
 	release()
+}
+
+// slotValueService reports whether a call carries the token holder and the buffered-answer marker of its message.
+type slotValueService struct{}
+
+func (slotValueService) Probe(ctx context.Context) [2]bool {
+	_, buffered := BufferedAnswer(ctx)
+	return [2]bool{ctx.Value(heldKey{}) != nil, buffered}
+}
+
+// Only a message with a trace call carries the token holder and the buffered-answer marker, so other messages do not
+// pay for them.
+func TestOnlyTraceMessagesCarrySlotValues(t *testing.T) {
+	t.Parallel()
+	server := NewServer(50, false /* traceRequests */, false /* debugSingleRequests */, true, log.New(), 100)
+	defer server.Stop()
+	require.NoError(t, server.RegisterName("trace", slotValueService{}))
+	require.NoError(t, server.RegisterName("test", slotValueService{}))
+	client := DialInProc(server, log.New())
+	defer client.Close()
+	for _, tc := range []struct {
+		methods []string
+		want    [2]bool
+	}{
+		{[]string{"trace_probe"}, [2]bool{true, true}},
+		{[]string{"test_probe"}, [2]bool{}},
+		{[]string{"test_probe", "test_probe"}, [2]bool{}},
+		{[]string{"test_probe", "trace_probe"}, [2]bool{true, true}},
+	} {
+		got := make([][2]bool, len(tc.methods))
+		if len(tc.methods) == 1 {
+			require.NoError(t, client.CallContext(t.Context(), &got[0], tc.methods[0]))
+		} else {
+			batch := make([]BatchElem, len(tc.methods))
+			for i, method := range tc.methods {
+				batch[i] = BatchElem{Method: method, Result: &got[i]}
+			}
+			require.NoError(t, client.BatchCallContext(t.Context(), batch))
+			for _, elem := range batch {
+				require.NoError(t, elem.Error)
+			}
+		}
+		for i, method := range tc.methods {
+			require.Equal(t, tc.want, got[i], "%s in %v", method, tc.methods)
+		}
+	}
 }

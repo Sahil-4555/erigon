@@ -281,8 +281,8 @@ func BufferedAnswer(ctx context.Context) (held *atomic.Int64, buffered bool) {
 // heldKey carries the *heldToken of the message being answered.
 type heldKey struct{}
 
-// heldToken is the semaphore token the calls of one message took with TakeUntilAnswered; sem is nil until one did.
-// waitedOut is set once a call of the message waited out its wait, so the later calls do not wait again.
+// heldToken is the semaphore token the trace calls of one message took with TakeUntilAnswered; sem is nil until one
+// did. waitedOut is set once a call of the message waited out its wait, so the later calls do not wait again.
 type heldToken struct {
 	mu        sync.Mutex
 	sem       chan struct{}
@@ -295,8 +295,8 @@ var ErrTokenTimeout = errors.New("no token came free within the wait")
 // TakeUntilAnswered takes a token of sem for the message being answered, waiting at most wait while sem is full, and
 // keeps it until the message's answer is written, so that the token also covers encoding the answer and writing it out;
 // a single HTTP call that streams its answer flushes the last part of it, up to jsonstream.FlushThreshold, afterwards.
-// The calls of one message, such as those of a batch, share one token. A call that answers no message, such as a
-// direct Go call, gives the token back with release; for a message release does nothing. A nil sem takes nothing. It
+// The trace calls of one message (isTraceCall), such as those of a batch, share one token. Any other call, such as a
+// direct Go call, gives the token back with release; for a trace message release does nothing. A nil sem takes nothing. It
 // fails with ErrTokenTimeout when the wait ends first, or with the error of ctx when ctx does. Once a call of a message
 // waited out its wait, the later calls of the message take a free token but do not wait.
 func TakeUntilAnswered(ctx context.Context, sem chan struct{}, wait time.Duration) (release func(), err error) {

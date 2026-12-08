@@ -202,11 +202,18 @@ var inOrderMethods = map[string]struct{}{
 func hasInOrderCall(calls []*jsonrpcMessage) bool {
 	for _, msg := range calls {
 		if _, ok := inOrderMethods[msg.Method]; ok || msg.isSubscribe() || msg.isUnsubscribe() || strings.HasPrefix(msg.Method, "engine_") ||
-			strings.HasPrefix(msg.Method, "trace_") || msg.Method == "ots_traceTransaction" {
+			isTraceCall(msg) {
 			return true
 		}
 	}
 	return false
+}
+
+// isTraceCall reports whether msg calls a method that takes a trace slot (TakeUntilAnswered) and counts its answer
+// against --rpc.trace.limit. Only messages with such a call carry the token holder and the buffered-answer marker in
+// their context, so other calls pay nothing for them.
+func isTraceCall(msg *jsonrpcMessage) bool {
+	return strings.HasPrefix(msg.Method, "trace_") || msg.Method == "ots_traceTransaction"
 }
 
 // answerBatchCall runs one call of a batch and returns its answer, or nil when it needs none.
@@ -262,7 +269,9 @@ func (h *handler) handleBatch(msgs []*jsonrpcMessage, done func()) {
 
 	// Calls may block indefinitely, so they go to a goroutine unless the caller waits anyway:
 	h.startCallProc(func(cp *callProc) {
-		cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, bufferedAnswer{held: new(atomic.Int64)})
+		if slices.ContainsFunc(calls, isTraceCall) {
+			cp.ctx = context.WithValue(context.WithValue(cp.ctx, heldKey{}, &cp.held), bufferedAnswerKey{}, bufferedAnswer{held: new(atomic.Int64)})
+		}
 		// Answers go to their request's slot, because the reply order must match the request order.
 		answersWithNils := make([][]byte, len(calls))
 		if hasInOrderCall(calls) {
@@ -361,8 +370,13 @@ func (h *handler) handleMsg(msg *jsonrpcMessage, stream *jsonstream.Stream, done
 		return
 	}
 	h.startCallProc(func(cp *callProc) {
+		if isTraceCall(msg) {
+			cp.ctx = context.WithValue(cp.ctx, heldKey{}, &cp.held)
+		}
 		if stream == nil {
-			cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, bufferedAnswer{})
+			if isTraceCall(msg) {
+				cp.ctx = context.WithValue(cp.ctx, bufferedAnswerKey{}, bufferedAnswer{})
+			}
 			h.answerBuffered(cp, msg)
 		} else {
 			h.answerInto(cp, msg, stream)
@@ -548,11 +562,10 @@ func (h *handler) startCallProc(fn func(*callProc), done func()) {
 	})
 }
 
-// runCallProc runs fn, which answers one message, and then gives back the token its calls took with
+// runCallProc runs fn, which answers one message, and then gives back the token its trace calls took with
 // TakeUntilAnswered.
 func runCallProc(ctx context.Context, fn func(*callProc)) {
-	cp := &callProc{}
-	cp.ctx = context.WithValue(ctx, heldKey{}, &cp.held)
+	cp := &callProc{ctx: ctx}
 	defer cp.held.release()
 	fn(cp)
 }
