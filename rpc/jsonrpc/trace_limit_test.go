@@ -255,7 +255,7 @@ func TestTraceMethodsLimitTraceSize(t *testing.T) {
 // trace_filter writes each transaction's traces as soon as they are traced. Where the answer streams to the client
 // (one HTTP call), only the transaction being traced counts; where the answer is held until it is complete (over
 // WebSocket, in process as over IPC, or in a batch), the traces already written count too. A batch holds every answer
-// until its last call, so a call in it also counts the answers before it.
+// until its last call, so a call in it also counts the answers before it, however many calls the server runs at once.
 func TestTraceLimitHeldAnswer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow test")
@@ -290,15 +290,26 @@ func TestTraceLimitHeldAnswer(t *testing.T) {
 	require.NoError(t, client.BatchCallContext(t.Context(), batch))
 	require.EqualError(t, batch[0].Error, limitErr, "HTTP batch")
 
-	var first, second json.RawMessage
-	require.NoError(t, client.CallContext(t.Context(), &second, "trace_transaction", c.smalls[1]), "one HTTP call")
-	batch = []rpc.BatchElem{
-		{Method: "trace_transaction", Args: []any{c.smalls[0]}, Result: &first},
-		{Method: "trace_transaction", Args: []any{c.smalls[1]}, Result: &second},
+	var answer json.RawMessage
+	require.NoError(t, client.CallContext(t.Context(), &answer, "trace_transaction", c.smalls[1]), "one HTTP call")
+	for _, batchConcurrency := range []uint{1, 2, 4} {
+		server := rpc.NewServer(batchConcurrency, false, false, false, log.New(), 100)
+		require.NoError(t, server.RegisterName("trace", newTraceLimitAPI(c.m, limit)))
+		httpServer := httptest.NewServer(server)
+		client, err := rpc.DialHTTP(httpServer.URL, log.New())
+		require.NoError(t, err)
+		batch := make([]rpc.BatchElem, 4)
+		for i := range batch {
+			batch[i] = rpc.BatchElem{Method: "trace_transaction", Args: []any{c.smalls[i%2]}, Result: &answer}
+		}
+		require.NoError(t, client.BatchCallContext(t.Context(), batch))
+		require.NoError(t, batch[0].Error, "first call of a batch, batch concurrency %d", batchConcurrency)
+		for i := 1; i < len(batch); i++ {
+			require.EqualError(t, batch[i].Error, limitErr, "call %d of a batch, batch concurrency %d", i, batchConcurrency)
+		}
+		client.Close()
+		httpServer.Close()
 	}
-	require.NoError(t, client.BatchCallContext(t.Context(), batch))
-	require.NoError(t, batch[0].Error, "first call of a batch")
-	require.EqualError(t, batch[1].Error, limitErr, "second call of a batch")
 }
 
 // A request in a batch stops keeping traces once they and the answers the batch already holds pass the limit.

@@ -197,10 +197,12 @@ var inOrderMethods = map[string]struct{}{
 }
 
 // hasInOrderCall also counts subscribe calls, each of which adds to the batch's notifiers that
-// two goroutines must not append to at once, and unsubscribe calls.
+// two goroutines must not append to at once, and unsubscribe calls. It counts trace calls too: those of
+// a batch share one trace slot and one --rpc.trace.limit, which each call counts from the answers before it.
 func hasInOrderCall(calls []*jsonrpcMessage) bool {
 	for _, msg := range calls {
-		if _, ok := inOrderMethods[msg.Method]; ok || msg.isSubscribe() || msg.isUnsubscribe() || strings.HasPrefix(msg.Method, "engine_") {
+		if _, ok := inOrderMethods[msg.Method]; ok || msg.isSubscribe() || msg.isUnsubscribe() || strings.HasPrefix(msg.Method, "engine_") ||
+			strings.HasPrefix(msg.Method, "trace_") || msg.Method == "ots_traceTransaction" {
 			return true
 		}
 	}
