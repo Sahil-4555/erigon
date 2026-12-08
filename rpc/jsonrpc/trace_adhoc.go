@@ -371,11 +371,23 @@ func newTraceBudget(ctx context.Context, limit int) *traceBudget {
 }
 
 // acquireTraceSlot waits until fewer than --rpc.trace.concurrency trace requests run, then takes a slot for this
-// one; it fails only if ctx ends first. A request takes its slot before it opens the database and keeps it until its
-// answer is sent (rpc.TakeUntilAnswered), so the slots also bound the answers being encoded and written; the calls of a
-// batch share one slot. A direct Go call gives the slot back with release when it returns.
+// one. A request takes its slot before it opens the database and keeps it until its answer is sent
+// (rpc.TakeUntilAnswered), so the slots also bound the answers being encoded and written; the calls of a batch share
+// one slot. A client that does not read its answer keeps the slot until the write times out, so a request waits for a
+// slot no longer than --rpc.evmtimeout, the time an EVM call may run, and then fails as the server overloaded. A direct
+// Go call gives the slot back with release when it returns.
 func (api *BaseAPI) acquireTraceSlot(ctx context.Context) (release func(), err error) {
-	return rpc.TakeUntilAnswered(ctx, api.traceSlots)
+	release, err = rpc.TakeUntilAnswered(ctx, api.traceSlots, api.evmCallTimeout)
+	if errors.Is(err, rpc.ErrTokenTimeout) {
+		rpc.SetOverloadedFlag(ctx)
+		return nil, api.traceSlotsBusy()
+	}
+	return release, err
+}
+
+// traceSlotsBusy is the answer to a request that found every trace slot taken for --rpc.evmtimeout.
+func (api *BaseAPI) traceSlotsBusy() error {
+	return &rpc.CustomError{Code: rpc.ErrCodeServerOverloaded, Message: fmt.Sprintf("%s: all %d trace slots (--rpc.trace.concurrency) stayed taken for %v (--rpc.evmtimeout)", rpc.ErrMsgServerOverloaded, cap(api.traceSlots), api.evmCallTimeout)}
 }
 
 // reserve adds the n bytes a trace is about to keep and reports whether the request still fits within the limit.

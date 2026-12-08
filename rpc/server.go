@@ -287,12 +287,15 @@ type heldToken struct {
 	sem chan struct{}
 }
 
-// TakeUntilAnswered takes a token of sem for the message being answered, waiting while sem is full, and keeps it until
-// the message's answer is sent, so that the token also covers encoding the answer and writing it out. The calls of one
-// message, such as those of a batch, share one token. A call that answers no message, such as a direct Go call, gives
-// the token back with release; for a message release does nothing. A nil sem takes nothing. It fails only if ctx ends
-// first.
-func TakeUntilAnswered(ctx context.Context, sem chan struct{}) (release func(), err error) {
+// ErrTokenTimeout is the error of TakeUntilAnswered when sem stayed full for the whole wait.
+var ErrTokenTimeout = errors.New("no token came free within the wait")
+
+// TakeUntilAnswered takes a token of sem for the message being answered, waiting at most wait while sem is full, and
+// keeps it until the message's answer is sent, so that the token also covers encoding the answer and writing it out.
+// The calls of one message, such as those of a batch, share one token. A call that answers no message, such as a
+// direct Go call, gives the token back with release; for a message release does nothing. A nil sem takes nothing. It
+// fails with ErrTokenTimeout when the wait ends first, or with the error of ctx when ctx does.
+func TakeUntilAnswered(ctx context.Context, sem chan struct{}, wait time.Duration) (release func(), err error) {
 	if sem == nil {
 		return func() {}, nil
 	}
@@ -306,8 +309,16 @@ func TakeUntilAnswered(ctx context.Context, sem chan struct{}) (release func(), 
 	}
 	select {
 	case sem <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	default:
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case sem <- struct{}{}:
+		case <-timer.C:
+			return nil, ErrTokenTimeout
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	if held == nil {
 		return func() { <-sem }, nil

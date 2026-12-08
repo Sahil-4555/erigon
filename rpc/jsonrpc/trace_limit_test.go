@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -324,10 +325,10 @@ func TestTraceBudgetCountsHeldAnswers(t *testing.T) {
 }
 
 // Every trace_* method and ots_traceTransaction waits for one of the --rpc.trace.concurrency slots before it opens the
-// database, and gives it back when it returns.
+// database, fails as the server overloaded once it waited --rpc.evmtimeout, and gives the slot back when it returns.
 func TestTraceMethodsTakeASlot(t *testing.T) {
 	m := execmoduletester.New(t)
-	base := NewBaseApi(nil, m.StateCache, m.BlockReader, m.Engine, &rpccfg.BaseApiConfig{Dirs: m.Dirs, TraceConcurrency: 1})
+	base := NewBaseApi(nil, m.StateCache, m.BlockReader, m.Engine, &rpccfg.BaseApiConfig{Dirs: m.Dirs, TraceConcurrency: 1, EvmCallTimeout: 500 * time.Millisecond})
 	api := NewTraceAPI(base, m.DB, &rpccfg.TraceApiConfig{})
 	var raw bytes.Buffer
 	require.NoError(t, types.NewTransaction(0, common.Address{}, uint256.NewInt(0), 21_000, uint256.NewInt(1), nil).MarshalBinary(&raw))
@@ -377,9 +378,19 @@ func TestTraceMethodsTakeASlot(t *testing.T) {
 	release, err := base.acquireTraceSlot(context.Background())
 	require.NoError(t, err)
 	for name, call := range methods {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		require.ErrorIs(t, call(ctx), context.DeadlineExceeded, name)
-		cancel()
+		require.Equal(t, base.traceSlotsBusy(), call(t.Context()), name)
+	}
+	server := rpc.NewServer(1, false, false, false, log.New(), 100)
+	require.NoError(t, server.RegisterName("trace", api))
+	busy, err := json.Marshal(base.traceSlotsBusy().Error())
+	require.NoError(t, err)
+	for _, call := range []string{`"trace_transaction","params":["0x` + strings.Repeat("00", 32) + `"]`, `"trace_filter","params":[{}]`} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":`+call+`}`))
+		req.Header.Set("Content-Type", "application/json")
+		answer := httptest.NewRecorder()
+		server.ServeHTTP(answer, req)
+		require.Equal(t, http.StatusServiceUnavailable, answer.Code, call)
+		require.JSONEq(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":`+string(busy)+`}}`, answer.Body.String(), call)
 	}
 	release()
 	for name, call := range methods {

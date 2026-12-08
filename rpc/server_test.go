@@ -233,15 +233,15 @@ type tokenService struct {
 }
 
 func (s *tokenService) Take(ctx context.Context) (int, error) {
-	if _, err := TakeUntilAnswered(ctx, s.sem); err != nil {
+	if _, err := TakeUntilAnswered(ctx, s.sem, time.Minute); err != nil {
 		return 0, err
 	}
 	s.taken <- struct{}{}
 	return len(s.sem), nil
 }
 
-// A token of TakeUntilAnswered stays taken until the answer is written, the calls of a batch share one, and a direct
-// call gives its token back with release.
+// A token of TakeUntilAnswered stays taken until the answer is written, the calls of a batch share one, a direct call
+// gives its token back with release, and a call waits for a token no longer than its wait or its ctx.
 func TestTakeUntilAnswered(t *testing.T) {
 	t.Parallel()
 	svc := &tokenService{sem: make(chan struct{}, 1), taken: make(chan struct{}, 2)}
@@ -273,16 +273,18 @@ func TestTakeUntilAnswered(t *testing.T) {
 	require.JSONEq(t, `[{"jsonrpc":"2.0","id":2,"result":1},{"jsonrpc":"2.0","id":3,"result":1}]`, answer)
 	require.Eventually(t, func() bool { return len(svc.sem) == 0 }, 5*time.Second, time.Millisecond)
 
-	release, err := TakeUntilAnswered(context.Background(), svc.sem)
+	release, err := TakeUntilAnswered(context.Background(), svc.sem, time.Minute)
 	require.NoError(t, err)
 	require.Len(t, svc.sem, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	_, err = TakeUntilAnswered(ctx, svc.sem)
+	_, err = TakeUntilAnswered(ctx, svc.sem, time.Minute)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = TakeUntilAnswered(context.Background(), svc.sem, 10*time.Millisecond)
+	require.ErrorIs(t, err, ErrTokenTimeout)
 	release()
 	require.Empty(t, svc.sem)
-	release, err = TakeUntilAnswered(context.Background(), nil)
+	release, err = TakeUntilAnswered(context.Background(), nil, time.Minute)
 	require.NoError(t, err)
 	release()
 }
