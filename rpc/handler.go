@@ -96,7 +96,6 @@ type handler struct {
 type callProc struct {
 	ctx       context.Context
 	notifiers []*RemoteNotifier
-	held      heldToken // the token of TakeUntilAnswered, given back once the message is answered
 }
 
 func HandleError(err error, stream *jsonstream.Stream) {
@@ -279,7 +278,9 @@ func (h *handler) handleBatch(msgs []*jsonrpcMessage, done func()) {
 	// Calls may block indefinitely, so they go to a goroutine unless the caller waits anyway:
 	h.startCallProc(func(cp *callProc) {
 		if slices.ContainsFunc(calls, isTraceCall) {
-			cp.ctx = context.WithValue(context.WithValue(cp.ctx, heldKey{}, &cp.held), bufferedAnswerKey{}, bufferedAnswer{held: new(atomic.Int64)})
+			held := new(heldToken) // The token of TakeUntilAnswered, given back once the batch is answered
+			defer held.release()
+			cp.ctx = context.WithValue(context.WithValue(cp.ctx, heldKey{}, held), bufferedAnswerKey{}, bufferedAnswer{held: new(atomic.Int64)})
 		}
 		// Answers go to their request's slot, because the reply order must match the request order.
 		answersWithNils := make([][]byte, len(calls))
@@ -380,7 +381,9 @@ func (h *handler) handleMsg(msg *jsonrpcMessage, stream *jsonstream.Stream, done
 	}
 	h.startCallProc(func(cp *callProc) {
 		if isTraceCall(msg) {
-			cp.ctx = context.WithValue(cp.ctx, heldKey{}, &cp.held)
+			held := new(heldToken) // The token of TakeUntilAnswered, given back once the message is answered
+			defer held.release()
+			cp.ctx = context.WithValue(cp.ctx, heldKey{}, held)
 		}
 		if stream == nil {
 			if isTraceCall(msg) {
@@ -560,23 +563,15 @@ func (h *handler) startCallProc(fn func(*callProc), done func()) {
 	if h.inlineCalls {
 		// The caller owns the handler for this call only, and close cancels rootCtx.
 		defer done()
-		runCallProc(h.rootCtx, fn)
+		fn(&callProc{ctx: h.rootCtx})
 		return
 	}
 	h.callWG.Go(func() {
 		defer done()
 		ctx, cancel := context.WithCancel(h.rootCtx)
 		defer cancel()
-		runCallProc(ctx, fn)
+		fn(&callProc{ctx: ctx})
 	})
-}
-
-// runCallProc runs fn, which answers one message, and then gives back the token its trace calls took with
-// TakeUntilAnswered.
-func runCallProc(ctx context.Context, fn func(*callProc)) {
-	cp := &callProc{ctx: ctx}
-	defer cp.held.release()
-	fn(cp)
 }
 
 // handleImmediate executes non-call messages. It returns false if the message is a
