@@ -2727,7 +2727,7 @@ Flags for configuring various RPC servers and their behavior. See [Interacting w
 
   - Default: the cores less two, at least two, and at most one per 2 GiB of memory.
   - Set to `0` for no limit.
-  - A request that waits `--rpc.evmtimeout` without a slot fails with `-32005` (server overloaded); a single HTTP request also gets status 503.
+  - A request that waits `--rpc.evmtimeout` without a slot fails with `-32005` (server overloaded); a single HTTP request also gets status 503. The later calls of its batch do not wait again.
   - A client that does not read its answer keeps its slot until the write times out: `--http.timeouts.write` (30 minutes) over HTTP, 60 seconds over WebSocket, 10 minutes over IPC. A single HTTP call with streaming on gives its slot back before the last 256 KB are written.
   - A batch is answered after its last request, so a request in it also counts the answers the batch already holds.
 
@@ -4930,7 +4930,7 @@ Flags:
       --rpc.subscription.filters.maxtxs int         Maximum number of transactions to store per subscription.
       --rpc.subscription.filters.timeout duration   Timeout before idle filters are evicted. Defaults to 5m; set to 0 to disable eviction. (default 5m0s)
       --rpc.subscription.limit int                  Maximum number of concurrent subscriptions per connection (WebSocket, IPC). 0 = unlimited (default 1024)
-      --rpc.trace.concurrency int                   Maximum number of trace_* and ots_traceTransaction requests traced at once, on every transport. The others wait up to --rpc.evmtimeout, then get -32005 (server overloaded). A request keeps its slot until its answer is written (a single streamed HTTP call: all but the last 256 KB), so a client that does not read keeps it until the write times out. The calls of a batch share one slot and run one at a time, so the traces held stay under this number times --rpc.trace.limit. Default: the cores less two, at least two, at most one per 2 GiB of memory. 0 = no limit
+      --rpc.trace.concurrency int                   Maximum number of trace_* and ots_traceTransaction requests traced at once, on every transport. The others wait up to --rpc.evmtimeout, once per batch, then get -32005 (server overloaded). A request keeps its slot until its answer is written (a single streamed HTTP call: all but the last 256 KB), so a client that does not read keeps it until the write times out. The calls of a batch share one slot and run one at a time, so the traces held stay under this number times --rpc.trace.limit. Default: the cores less two, at least two, at most one per 2 GiB of memory. 0 = no limit
       --rpc.trace.limit int                         Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; in a batch, the answers already held count too; a request past it gets an error. A block's traces grow with its gas. 0 = no limit (default 536870912)
       --rpc.txfeecap float                          Sets a cap on transaction fee (in ether) that can be sent via the RPC APIs (0 = no cap) (default 1)
       --socket.enabled                              Enable IPC server
@@ -7007,7 +7007,7 @@ A failure inside the EVM, such as a revert or an out-of-gas halt, is reported in
 | `-38014` | `trace_call`, `trace_callMany`: the sender cannot pay for the gas and the value. |
 | `-38025` | `trace_call`, `trace_callMany`: the init code is larger than the limit. |
 | `-38026` | `trace_rawTransaction`: the gas limit exceeds `--rpc.gascap`, or the authorization list has more entries than `--rpc.gascap` can pay for at the base cost of an authorization. With `--rpc.gascap=0` neither check applies. Any method: the traces exceed `--rpc.trace.limit`. |
-| `-32005` | Any method: every `--rpc.trace.concurrency` slot stayed taken for `--rpc.evmtimeout`; a single HTTP request also gets status 503. Retry later. |
+| `-32005` | Any method: every `--rpc.trace.concurrency` slot stayed taken for `--rpc.evmtimeout`; a single HTTP request also gets status 503. The later calls of its batch do not wait again. Retry later. |
 | `-32000` | Any other error, with a descriptive message. This includes: the validation errors of `trace_rawTransaction` (`nonce too low`, `nonce too high`, `insufficient funds …`, fee errors, a transaction signed for another chain); validation errors of a call object without a dedicated code (for example `gasPrice` together with `maxFeePerGas`, an empty `authorizationList`, a feature not active at the selected block); a malformed `trace_callMany` item; the `tracer` member; a timeout; a known block that is not executed yet (`block N is not executed (last executed: M)`), except in `trace_filter`. |
 
 ## Configuration flags

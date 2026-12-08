@@ -327,7 +327,7 @@ Flags for configuring various RPC servers and their behavior. See [Interacting w
 * `--rpc.trace.concurrency value`: Sets the maximum number of `trace_*` and `ots_traceTransaction` requests traced at once, over every transport; the others wait for a slot. A request keeps its slot until its answer is written, and the calls of a batch share one slot and run one at a time, so the traces held in memory stay under this number times `--rpc.trace.limit`.
   * Default: the cores less two, at least two, and at most one per 2 GiB of memory.
   * Set to `0` for no limit.
-  * A request that waits `--rpc.evmtimeout` without a slot fails with `-32005` (server overloaded); a single HTTP request also gets status 503.
+  * A request that waits `--rpc.evmtimeout` without a slot fails with `-32005` (server overloaded); a single HTTP request also gets status 503. The later calls of its batch do not wait again.
   * A client that does not read its answer keeps its slot until the write times out: `--http.timeouts.write` (30 minutes) over HTTP, 60 seconds over WebSocket, 10 minutes over IPC. A single HTTP call with streaming on gives its slot back before the last 256 KB are written.
   * A batch is answered after its last request, so a request in it also counts the answers the batch already holds.
 * `--rpc.allow-unprotected-txs`: Allows unprotected transactions via RPC.

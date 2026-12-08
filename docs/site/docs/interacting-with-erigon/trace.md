@@ -169,7 +169,7 @@ A failure inside the EVM, such as a revert or an out-of-gas halt, is reported in
 | `-38014` | `trace_call`, `trace_callMany`: the sender cannot pay for the gas and the value. |
 | `-38025` | `trace_call`, `trace_callMany`: the init code is larger than the limit. |
 | `-38026` | `trace_rawTransaction`: the gas limit exceeds `--rpc.gascap`, or the authorization list has more entries than `--rpc.gascap` can pay for at the base cost of an authorization. With `--rpc.gascap=0` neither check applies. Any method: the traces exceed `--rpc.trace.limit`. |
-| `-32005` | Any method: every `--rpc.trace.concurrency` slot stayed taken for `--rpc.evmtimeout`; a single HTTP request also gets status 503. Retry later. |
+| `-32005` | Any method: every `--rpc.trace.concurrency` slot stayed taken for `--rpc.evmtimeout`; a single HTTP request also gets status 503. The later calls of its batch do not wait again. Retry later. |
 | `-32000` | Any other error, with a descriptive message. This includes: the validation errors of `trace_rawTransaction` (`nonce too low`, `nonce too high`, `insufficient funds …`, fee errors, a transaction signed for another chain); validation errors of a call object without a dedicated code (for example `gasPrice` together with `maxFeePerGas`, an empty `authorizationList`, a feature not active at the selected block); a malformed `trace_callMany` item; the `tracer` member; a timeout; a known block that is not executed yet (`block N is not executed (last executed: M)`), except in `trace_filter`. |
 
 ## Configuration flags
