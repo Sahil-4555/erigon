@@ -322,6 +322,35 @@ func TestTraceLimitHeldAnswer(t *testing.T) {
 			}
 			require.LessOrEqual(t, held, limit, "answers of a %s batch, batch concurrency %d", method, batchConcurrency)
 		}
+		if batchConcurrency == 1 {
+			// A call that passed the limit, answered with the error or sent as a notification, gives back what it
+			// reserved, so a small call after it in the batch is still answered.
+			tiny, err := json.Marshal([]any{c.call(c.inputs, 1), []string{TraceTypeTrace}})
+			require.NoError(t, err)
+			for _, id := range []string{`"id":1,`, ""} {
+				body := `[{"jsonrpc":"2.0",` + id + `"method":"trace_transaction","params":["` + c.over.Hex() + `"]},` +
+					`{"jsonrpc":"2.0","id":2,"method":"trace_call","params":` + string(tiny) + `}]`
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				server.ServeHTTP(rec, req)
+				var answers []struct {
+					ID     int             `json:"id"`
+					Result json.RawMessage `json:"result"`
+					Error  *struct {
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answers))
+				last := answers[len(answers)-1]
+				require.Equal(t, 2, last.ID)
+				require.Nil(t, last.Error, "small call after a refused call %q", id)
+				require.NotEmpty(t, last.Result)
+				if id != "" {
+					require.Equal(t, limitErr, answers[0].Error.Message)
+				}
+			}
+		}
 		// The batch puts each answer in place of what its call reserved, so answers that fit are all given.
 		var one json.RawMessage
 		require.NoError(t, client.CallContext(t.Context(), &one, "trace_transaction", c.smalls[0]))
