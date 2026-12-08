@@ -320,6 +320,21 @@ func TestTraceLimitHeldAnswer(t *testing.T) {
 		for _, i := range []int{0, 2, 3} {
 			require.EqualError(t, mixed[i].Error, limitErr, "call %d of a mixed batch, batch concurrency %d", i, batchConcurrency)
 		}
+		if batchConcurrency == 1 {
+			// The answers a batch holds count too, so a call other than a trace call that is answered first leaves the
+			// trace calls after it less of the limit. With calls at once, an answer counts from when it is given.
+			heldLimit := 3 * len(answer) / 2
+			heldServer, heldClient, closeHeld := newTraceLimitClient(t, c, heldLimit, batchConcurrency)
+			require.NoError(t, heldServer.RegisterName("big", bigAnswer{}))
+			held := []rpc.BatchElem{
+				{Method: "big_answer", Args: []any{len(answer)}, Result: new(string)},
+				{Method: "trace_transaction", Args: []any{c.smalls[1]}, Result: new(json.RawMessage)},
+			}
+			require.NoError(t, heldClient.BatchCallContext(t.Context(), held))
+			require.NoError(t, held[0].Error)
+			require.EqualError(t, held[1].Error, newTraceBudget(context.Background(), heldLimit).err().Error())
+			closeHeld()
+		}
 		// A notification that passes the limit with the others refuses them too, and still gets no answer.
 		body := `[{"jsonrpc":"2.0","method":"trace_transaction","params":["` + c.smalls[0].Hex() + `"]},` +
 			`{"jsonrpc":"2.0","id":2,"method":"trace_transaction","params":["` + c.smalls[1].Hex() + `"]}]`
@@ -393,6 +408,12 @@ func newTraceLimitClient(t *testing.T, c *traceLimitChain, limit int, batchConcu
 		httpServer.Close()
 	}
 }
+
+// bigAnswer serves big_answer, a call other than a trace call.
+type bigAnswer struct{}
+
+// Answer returns n bytes.
+func (bigAnswer) Answer(n int) string { return strings.Repeat("a", n) }
 
 // The requests of a batch reserve what they keep in the bytes the batch holds, so together they stay within the
 // limit. A reserve past it reserves nothing and refuses the batch, which fails every request of it for good, and hold
