@@ -307,7 +307,7 @@ func TestTakeUntilAnswered(t *testing.T) {
 type slotValueService struct{}
 
 func (slotValueService) Probe(ctx context.Context) [2]bool {
-	_, _, buffered := BufferedAnswer(ctx)
+	_, _, _, buffered := BufferedAnswer(ctx)
 	return [2]bool{ctx.Value(heldKey{}) != nil, buffered}
 }
 

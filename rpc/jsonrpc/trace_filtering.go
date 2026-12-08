@@ -489,7 +489,7 @@ func (api *TraceAPIImpl) filterV3(ctx context.Context, dbtx kv.TemporalTx, fromB
 	// One budget bounds what the request holds at once: the traces of the transaction being traced and, where the
 	// answer is held until it is complete, every trace already written.
 	budget := newTraceBudget(ctx, api.traceLimit)
-	_, _, buffered := rpc.BufferedAnswer(ctx)
+	_, _, _, buffered := rpc.BufferedAnswer(ctx)
 	var written int64
 	// exportTrace returns done=true once count traces were exported: the array
 	// is sealed and the scan must stop, so a later failure in traces the client

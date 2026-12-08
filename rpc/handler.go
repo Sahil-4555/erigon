@@ -214,7 +214,8 @@ func isTraceCall(msg *jsonrpcMessage) bool {
 }
 
 // answerBatchCall runs one call of a batch and returns its answer, or nil when it needs none. In a batch with a trace
-// call, it adds the answer to the bytes the batch holds, in place of what a trace call reserved there.
+// call, it adds the answer to the bytes the batch holds, in place of what a trace call reserved there. A notification
+// keeps what it reserved, so the batch counts its trace calls the same whichever order they run in.
 func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 	select {
 	case <-cp.ctx.Done():
@@ -237,7 +238,7 @@ func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 		res.writeTo(stream)
 	}
 	_ = stream.Flush()
-	if answer.held != nil {
+	if answer.held != nil && !msg.isNotification() {
 		size := int64(buf.Len())
 		if answer.reserved != nil {
 			size -= answer.reserved.Load()
@@ -277,10 +278,12 @@ func (h *handler) handleBatch(msgs []*jsonrpcMessage, done func()) {
 
 	// Calls may block indefinitely, so they go to a goroutine unless the caller waits anyway:
 	h.startCallProc(func(cp *callProc) {
+		var batch bufferedAnswer
 		if slices.ContainsFunc(calls, isTraceCall) {
 			held := new(heldToken) // The token of TakeUntilAnswered, given back once the batch is answered
 			defer held.release()
-			cp.ctx = context.WithValue(context.WithValue(cp.ctx, heldKey{}, held), bufferedAnswerKey{}, bufferedAnswer{held: new(atomic.Int64)})
+			batch = bufferedAnswer{held: new(atomic.Int64), refused: new(atomic.Value)}
+			cp.ctx = context.WithValue(context.WithValue(cp.ctx, heldKey{}, held), bufferedAnswerKey{}, batch)
 		}
 		// Answers go to their request's slot, because the reply order must match the request order.
 		answersWithNils := make([][]byte, len(calls))
@@ -303,6 +306,17 @@ func (h *handler) handleBatch(msgs []*jsonrpcMessage, done func()) {
 				})
 			}
 			wg.Wait()
+		}
+		// The trace calls of a batch share one --rpc.trace.limit. Once they pass it, which of them passed it first
+		// depends on timing, so each of them gets the limit error, as one request over the limit does.
+		if batch.refused != nil {
+			if err, _ := batch.refused.Load().(error); err != nil {
+				for i, msg := range calls {
+					if answersWithNils[i] != nil && isTraceCall(msg) {
+						answersWithNils[i], _ = json.Marshal(msg.errorResponse(err))
+					}
+				}
+			}
 		}
 		h.addSubscriptions(cp.notifiers)
 		h.sendBatchAnswers(cp.ctx, answersWithNils)

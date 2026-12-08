@@ -265,23 +265,26 @@ type bufferedAnswerKey struct{}
 
 // bufferedAnswer is the value of bufferedAnswerKey. In a batch with a trace call, held counts the bytes the batch
 // holds: its answers so far, and what its trace calls reserved for the traces they keep until each is answered.
-// reserved counts the part of held that one trace call reserved. Both are nil for a message answered alone, and
-// reserved is nil for the batch itself.
+// reserved counts the part of held that one trace call reserved, and refused keeps the error of a trace call that
+// passed --rpc.trace.limit. All are nil for a message answered alone, and reserved is nil for the batch itself.
 type bufferedAnswer struct {
 	held, reserved *atomic.Int64
+	refused        *atomic.Value
 }
 
 // BufferedAnswer reports whether the answer of the call is held in memory until it is complete: in a batch, over
 // WebSocket or IPC, in process, or over HTTP with streaming off. A single HTTP call with streaming on writes its answer
-// through to the client instead. For a trace call in a batch it also returns the bytes the batch holds and the part of
-// them the call reserved: a batch is written after its last call and its calls can run at once, so a call reserves in
-// held what it keeps, and the batch puts the call's answer in place of that. Otherwise held and reserved are nil.
-func BufferedAnswer(ctx context.Context) (held, reserved *atomic.Int64, buffered bool) {
+// through to the client instead. For a trace call in a batch it also returns the bytes the batch holds, the part of
+// them the call reserved, and where the batch keeps its refusal: a batch is written after its last call and its calls
+// can run at once, so a call reserves in held what it keeps, and the batch puts the call's answer in place of that. A
+// call whose reserve would pass the limit stores its error in refused, and then every trace call of the batch is
+// answered with it (handleBatch). Otherwise held, reserved and refused are nil.
+func BufferedAnswer(ctx context.Context) (held, reserved *atomic.Int64, refused *atomic.Value, buffered bool) {
 	answer, buffered := ctx.Value(bufferedAnswerKey{}).(bufferedAnswer)
 	if answer.reserved == nil {
-		return nil, nil, buffered
+		return nil, nil, nil, buffered
 	}
-	return answer.held, answer.reserved, buffered
+	return answer.held, answer.reserved, answer.refused, buffered
 }
 
 // heldKey carries the *heldToken of the message being answered.

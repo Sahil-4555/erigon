@@ -294,107 +294,127 @@ func TestTraceLimitHeldAnswer(t *testing.T) {
 	var answer json.RawMessage
 	require.NoError(t, client.CallContext(t.Context(), &answer, "trace_transaction", c.smalls[1]), "one HTTP call")
 	for _, batchConcurrency := range []uint{1, 2, 4} {
-		api := newTraceLimitAPI(c.m, limit)
-		server := rpc.NewServer(batchConcurrency, false, false, false, log.New(), 100)
-		require.NoError(t, server.RegisterName("trace", api))
-		require.NoError(t, server.RegisterName("ots", NewOtterscanAPI(api.BaseAPI, c.m.DB, 25)))
-		httpServer := httptest.NewServer(server)
-		client, err := rpc.DialHTTP(httpServer.URL, log.New())
-		require.NoError(t, err)
+		server, client, closeClient := newTraceLimitClient(t, c, limit, batchConcurrency)
+		// The trace calls of a batch share one limit. Two calls that each fit alone and not together both get the
+		// limit error, however many calls run at once, and a call other than a trace call keeps its answer.
 		for _, method := range []string{"trace_transaction", "ots_traceTransaction"} {
-			batch := make([]rpc.BatchElem, 4)
-			answers := make([]json.RawMessage, len(batch))
-			for i := range batch {
-				batch[i] = rpc.BatchElem{Method: method, Args: []any{c.smalls[i%2]}, Result: &answers[i]}
+			batch := []rpc.BatchElem{
+				{Method: method, Args: []any{c.smalls[0]}, Result: new(json.RawMessage)},
+				{Method: method, Args: []any{c.smalls[1]}, Result: new(json.RawMessage)},
 			}
 			require.NoError(t, client.BatchCallContext(t.Context(), batch))
-			// Run one at a time, the first call is answered. Run at once, the calls that pass the limit depend on
-			// timing, and all of them can, while the others still keep their traces.
-			if batchConcurrency == 1 {
-				require.NoError(t, batch[0].Error, "first %s of a batch, batch concurrency %d", method, batchConcurrency)
-			}
-			held := 0
 			for i := range batch {
-				if batch[i].Error != nil {
-					require.EqualError(t, batch[i].Error, limitErr, "%s %d of a batch, batch concurrency %d", method, i, batchConcurrency)
-				}
-				held += len(answers[i])
-			}
-			require.LessOrEqual(t, held, limit, "answers of a %s batch, batch concurrency %d", method, batchConcurrency)
-		}
-		if batchConcurrency == 1 {
-			// A call that passed the limit, answered with the error or sent as a notification, gives back what it
-			// reserved, so a small call after it in the batch is still answered.
-			tiny, err := json.Marshal([]any{c.call(c.inputs, 1), []string{TraceTypeTrace}})
-			require.NoError(t, err)
-			for _, id := range []string{`"id":1,`, ""} {
-				body := `[{"jsonrpc":"2.0",` + id + `"method":"trace_transaction","params":["` + c.over.Hex() + `"]},` +
-					`{"jsonrpc":"2.0","id":2,"method":"trace_call","params":` + string(tiny) + `}]`
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
-				req.Header.Set("Content-Type", "application/json")
-				rec := httptest.NewRecorder()
-				server.ServeHTTP(rec, req)
-				var answers []struct {
-					ID     int             `json:"id"`
-					Result json.RawMessage `json:"result"`
-					Error  *struct {
-						Message string `json:"message"`
-					} `json:"error"`
-				}
-				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answers))
-				last := answers[len(answers)-1]
-				require.Equal(t, 2, last.ID)
-				require.Nil(t, last.Error, "small call after a refused call %q", id)
-				require.NotEmpty(t, last.Result)
-				if id != "" {
-					require.Equal(t, limitErr, answers[0].Error.Message)
-				}
+				require.EqualError(t, batch[i].Error, limitErr, "%s %d of a batch, batch concurrency %d", method, i, batchConcurrency)
 			}
 		}
-		// The batch puts each answer in place of what its call reserved, so answers that fit are all given.
+		var modules map[string]string
+		mixed := []rpc.BatchElem{
+			{Method: "trace_transaction", Args: []any{c.smalls[0]}, Result: new(json.RawMessage)},
+			{Method: "rpc_modules", Result: &modules},
+			{Method: "trace_transaction", Args: []any{c.smalls[1]}, Result: new(json.RawMessage)},
+			{Method: "trace_transaction", Args: []any{c.over}, Result: new(json.RawMessage)},
+		}
+		require.NoError(t, client.BatchCallContext(t.Context(), mixed))
+		require.NoError(t, mixed[1].Error, "batch concurrency %d", batchConcurrency)
+		require.Contains(t, modules, "trace")
+		for _, i := range []int{0, 2, 3} {
+			require.EqualError(t, mixed[i].Error, limitErr, "call %d of a mixed batch, batch concurrency %d", i, batchConcurrency)
+		}
+		// A notification that passes the limit with the others refuses them too, and still gets no answer.
+		body := `[{"jsonrpc":"2.0","method":"trace_transaction","params":["` + c.smalls[0].Hex() + `"]},` +
+			`{"jsonrpc":"2.0","id":2,"method":"trace_transaction","params":["` + c.smalls[1].Hex() + `"]}]`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		var answers []struct {
+			ID    int `json:"id"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answers))
+		require.Len(t, answers, 1, "batch concurrency %d", batchConcurrency)
+		require.Equal(t, 2, answers[0].ID)
+		require.NotNil(t, answers[0].Error, "batch concurrency %d", batchConcurrency)
+		require.Equal(t, limitErr, answers[0].Error.Message)
+
+		// Calls whose answers fit together are all answered, with the answers they get alone: each answer takes the
+		// place of what its call reserved, and a call of these methods reserves no more than its answer takes (vmTrace
+		// counts more), so calls that run at once stay within the limit even when their answers add up to 0.95 of it.
+		for _, method := range []string{"trace_transaction", "ots_traceTransaction"} {
+			alone, total := make([]json.RawMessage, 2), 0
+			for i := range alone {
+				require.NoError(t, client.CallContext(t.Context(), &alone[i], method, c.smalls[i]))
+				total += len(alone[i])
+			}
+			_, near, closeNear := newTraceLimitClient(t, c, total*100/95, batchConcurrency)
+			answers := make([]json.RawMessage, 2)
+			batch := []rpc.BatchElem{
+				{Method: method, Args: []any{c.smalls[0]}, Result: &answers[0]},
+				{Method: method, Args: []any{c.smalls[1]}, Result: &answers[1]},
+			}
+			require.NoError(t, near.BatchCallContext(t.Context(), batch))
+			for i := range batch {
+				require.NoError(t, batch[i].Error, "%s %d of a batch at 0.95 of the limit, batch concurrency %d", method, i, batchConcurrency)
+				require.Equal(t, alone[i], answers[i])
+			}
+			closeNear()
+		}
 		var one json.RawMessage
 		require.NoError(t, client.CallContext(t.Context(), &one, "trace_transaction", c.smalls[0]))
-		fit := newTraceLimitAPI(c.m, 4*len(one))
-		fitServer := rpc.NewServer(batchConcurrency, false, false, false, log.New(), 100)
-		require.NoError(t, fitServer.RegisterName("trace", fit))
-		fitHTTP := httptest.NewServer(fitServer)
-		fitClient, err := rpc.DialHTTP(fitHTTP.URL, log.New())
-		require.NoError(t, err)
+		_, fit, closeFit := newTraceLimitClient(t, c, 4*len(one), batchConcurrency)
 		batch := make([]rpc.BatchElem, 3)
 		for i := range batch {
 			batch[i] = rpc.BatchElem{Method: "trace_transaction", Args: []any{c.smalls[0]}, Result: &answer}
 		}
-		require.NoError(t, fitClient.BatchCallContext(t.Context(), batch))
+		require.NoError(t, fit.BatchCallContext(t.Context(), batch))
 		for i := range batch {
 			require.NoError(t, batch[i].Error, "call %d of a batch within the limit, batch concurrency %d", i, batchConcurrency)
 		}
-		fitClient.Close()
-		fitHTTP.Close()
+		closeFit()
+		closeClient()
+	}
+}
+
+// newTraceLimitClient serves the trace and ots methods at limit and batchConcurrency over HTTP, and returns the server,
+// a client and a func that closes both.
+func newTraceLimitClient(t *testing.T, c *traceLimitChain, limit int, batchConcurrency uint) (*rpc.Server, *rpc.Client, func()) {
+	t.Helper()
+	api := newTraceLimitAPI(c.m, limit)
+	server := rpc.NewServer(batchConcurrency, false, false, false, log.New(), 100)
+	require.NoError(t, server.RegisterName("trace", api))
+	require.NoError(t, server.RegisterName("ots", NewOtterscanAPI(api.BaseAPI, c.m.DB, 25)))
+	httpServer := httptest.NewServer(server)
+	client, err := rpc.DialHTTP(httpServer.URL, log.New())
+	require.NoError(t, err)
+	return server, client, func() {
 		client.Close()
 		httpServer.Close()
 	}
 }
 
 // The requests of a batch reserve what they keep in the bytes the batch holds, so together they stay within the
-// limit. A reserve past it reserves nothing and fails its request for good, and hold gives back what a request no
-// longer keeps.
+// limit. A reserve past it reserves nothing and refuses the batch, which fails every request of it for good, and hold
+// gives back what a request no longer keeps.
 func TestTraceBudgetReservesInBatch(t *testing.T) {
-	held := new(atomic.Int64)
-	batchBudget := func() *traceBudget { return &traceBudget{used: new(atomic.Int64), limit: 100, held: held} }
+	held, refused := new(atomic.Int64), new(atomic.Value)
+	batchBudget := func() *traceBudget {
+		return &traceBudget{limit: 100, held: held, reserved: new(atomic.Int64), refused: refused}
+	}
 	a, b := batchBudget(), batchBudget()
 	require.True(t, a.reserve(60))
 	require.True(t, b.reserve(30))
 	require.False(t, b.reserve(20))
 	require.Equal(t, int64(90), held.Load())
-	require.Equal(t, int64(30), b.used.Load())
+	require.Equal(t, int64(30), b.reserved.Load())
 	require.True(t, b.exceeded())
-	require.False(t, a.exceeded())
-	require.True(t, a.reserve(10))
-	require.False(t, a.exceeded())
-	held.Add(10 - b.used.Load()) // the batch puts b's answer, an error of 10 bytes, in place of what b reserved
-	require.False(t, b.reserve(1))
+	require.True(t, a.exceeded(), "the batch is refused, so every request of it is over")
+	require.False(t, a.reserve(1))
+	require.EqualError(t, refused.Load().(error), b.err().Error())
+	held.Add(10 - b.reserved.Load()) // the batch puts b's answer, an error of 10 bytes, in place of what b reserved
 	a.hold(5)
-	require.Equal(t, int64(5), a.used.Load())
+	require.Equal(t, int64(5), a.reserved.Load())
 	require.Equal(t, int64(15), held.Load())
 }
 
