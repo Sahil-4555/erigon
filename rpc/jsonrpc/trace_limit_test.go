@@ -618,6 +618,9 @@ func TestStateDiffKeptBytes(t *testing.T) {
 	require.Equal(t, len(encoded), alone.keptBytes())
 
 	changed.Storage[common.Hash{1}] = map[string]any{"*": &StateDiffStorage{From: common.Hash{2}, To: most.Bytes32()}}
+	encoded, err = json.Marshal(alone.sdMap)
+	require.NoError(t, err)
+	require.Equal(t, len(encoded)+1, alone.keptBytes()) // A slot also counts the comma that would follow it.
 	created := &StateDiffAccount{
 		Balance: map[string]*hexutil.U256{"+": (*hexutil.U256)(most)},
 		Code:    map[string]hexutil.Bytes{"+": {6, 7, 8, 9}},
