@@ -353,12 +353,15 @@ const vmTraceOpSize = 120
 // vmTraceOpSize for every vmTrace operation, and the hex of every input, output, code, memory copy, stack value and
 // storage write they keep. Many cheap calls can pass the same large memory area, return into the same large window or
 // run the same large code, so gas does not bound these copies. The transactions of a block can be traced in parallel,
-// so their tracers share it. A request in a batch also counts the answers the batch already holds. A nil budget has no
+// so their tracers share it. A request in a batch reserves what it keeps in the bytes the batch holds, which also count
+// the batch's answers, so the whole batch stays within the limit while its requests run at once. A nil budget has no
 // limit.
 type traceBudget struct {
-	used  atomic.Int64
-	limit int64
-	held  *atomic.Int64 // Bytes of the answers the request's batch already holds (rpc.BufferedAnswer); nil outside a batch
+	used   *atomic.Int64 // Bytes the request keeps: own, or in a batch its part of held
+	own    atomic.Int64
+	limit  int64
+	held   *atomic.Int64 // Bytes the request's batch holds (rpc.BufferedAnswer); nil outside a batch
+	failed atomic.Bool   // Set once a reserve in a batch failed, since held can fall again
 }
 
 // newTraceBudget returns a budget of limit bytes for the request of ctx, or nil when limit is 0.
@@ -366,8 +369,12 @@ func newTraceBudget(ctx context.Context, limit int) *traceBudget {
 	if limit <= 0 {
 		return nil
 	}
-	held, _ := rpc.BufferedAnswer(ctx)
-	return &traceBudget{limit: int64(limit), held: held}
+	held, reserved, _ := rpc.BufferedAnswer(ctx)
+	b := &traceBudget{used: reserved, limit: int64(limit), held: held}
+	if b.used == nil {
+		b.used = &b.own
+	}
+	return b
 }
 
 // acquireTraceSlot waits until fewer than --rpc.trace.concurrency trace requests run, then takes a slot for this
@@ -391,20 +398,28 @@ func (api *BaseAPI) traceSlotsBusy() error {
 }
 
 // reserve adds the n bytes a trace is about to keep and reports whether the request still fits within the limit.
-// Once it fails, it fails for every later call.
+// Once it fails, it fails for every later call. In a batch it adds them to the batch's bytes too, unless they would
+// pass the limit.
 func (b *traceBudget) reserve(n int) bool {
-	return b == nil || b.used.Add(int64(n))+b.heldBytes() <= b.limit
+	switch {
+	case b == nil:
+		return true
+	case b.held == nil:
+		return b.used.Add(int64(n)) <= b.limit
+	case b.failed.Load():
+		return false
+	case b.held.Add(int64(n)) > b.limit:
+		b.held.Add(-int64(n))
+		b.failed.Store(true)
+		return false
+	}
+	b.used.Add(int64(n))
+	return true
 }
 
 // exceeded reports whether the request is over the limit; once it is, it stays over.
-func (b *traceBudget) exceeded() bool { return b != nil && b.used.Load()+b.heldBytes() > b.limit }
-
-// heldBytes returns the bytes of the answers the request's batch already holds.
-func (b *traceBudget) heldBytes() int64 {
-	if b.held == nil {
-		return 0
-	}
-	return b.held.Load()
+func (b *traceBudget) exceeded() bool {
+	return b != nil && (b.failed.Load() || b.held == nil && b.used.Load() > b.limit)
 }
 
 // err is the answer to a request whose budget is exceeded.
@@ -414,8 +429,11 @@ func (b *traceBudget) err() error {
 
 // hold starts the count again from the n bytes of traces that the request still holds.
 func (b *traceBudget) hold(n int64) {
-	if b != nil {
-		b.used.Store(n)
+	if b == nil {
+		return
+	}
+	if old := b.used.Swap(n); b.held != nil {
+		b.held.Add(n - old)
 	}
 }
 

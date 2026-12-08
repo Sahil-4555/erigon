@@ -263,19 +263,25 @@ func PeerInfoFromContext(ctx context.Context) PeerInfo {
 // bufferedAnswerKey marks a call whose answer is held in memory until it is complete. Its value is a bufferedAnswer.
 type bufferedAnswerKey struct{}
 
-// bufferedAnswer is the value of bufferedAnswerKey: held counts the bytes of the answers the call's batch already
-// holds, and is nil for a call answered alone.
+// bufferedAnswer is the value of bufferedAnswerKey. In a batch with a trace call, held counts the bytes the batch
+// holds: its answers so far, and what its trace calls reserved for the traces they keep until each is answered.
+// reserved counts the part of held that one trace call reserved. Both are nil for a message answered alone, and
+// reserved is nil for the batch itself.
 type bufferedAnswer struct {
-	held *atomic.Int64
+	held, reserved *atomic.Int64
 }
 
 // BufferedAnswer reports whether the answer of the call is held in memory until it is complete: in a batch, over
 // WebSocket or IPC, in process, or over HTTP with streaming off. A single HTTP call with streaming on writes its answer
-// through to the client instead. In a batch, held returns the bytes of the answers that the batch already holds: it
-// is written after its last call, so it holds every answer until then. Outside a batch held is nil.
-func BufferedAnswer(ctx context.Context) (held *atomic.Int64, buffered bool) {
+// through to the client instead. For a trace call in a batch it also returns the bytes the batch holds and the part of
+// them the call reserved: a batch is written after its last call and its calls can run at once, so a call reserves in
+// held what it keeps, and the batch puts the call's answer in place of that. Otherwise held and reserved are nil.
+func BufferedAnswer(ctx context.Context) (held, reserved *atomic.Int64, buffered bool) {
 	answer, buffered := ctx.Value(bufferedAnswerKey{}).(bufferedAnswer)
-	return answer.held, buffered
+	if answer.reserved == nil {
+		return nil, nil, buffered
+	}
+	return answer.held, answer.reserved, buffered
 }
 
 // heldKey carries the *heldToken of the message being answered.

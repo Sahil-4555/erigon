@@ -256,7 +256,7 @@ func TestTraceMethodsLimitTraceSize(t *testing.T) {
 // trace_filter writes each transaction's traces as soon as they are traced. Where the answer streams to the client
 // (one HTTP call), only the transaction being traced counts; where the answer is held until it is complete (over
 // WebSocket, in process as over IPC, or in a batch), the traces already written count too. A batch holds every answer
-// until its last call, so a call in it also counts the answers before it, however many calls the server runs at once.
+// until its last call, so its calls together stay within the limit, however many of them the server runs at once.
 func TestTraceLimitHeldAnswer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow test")
@@ -303,29 +303,70 @@ func TestTraceLimitHeldAnswer(t *testing.T) {
 		require.NoError(t, err)
 		for _, method := range []string{"trace_transaction", "ots_traceTransaction"} {
 			batch := make([]rpc.BatchElem, 4)
+			answers := make([]json.RawMessage, len(batch))
 			for i := range batch {
-				batch[i] = rpc.BatchElem{Method: method, Args: []any{c.smalls[i%2]}, Result: &answer}
+				batch[i] = rpc.BatchElem{Method: method, Args: []any{c.smalls[i%2]}, Result: &answers[i]}
 			}
 			require.NoError(t, client.BatchCallContext(t.Context(), batch))
-			require.NoError(t, batch[0].Error, "first %s of a batch, batch concurrency %d", method, batchConcurrency)
-			for i := 1; i < len(batch); i++ {
-				require.EqualError(t, batch[i].Error, limitErr, "%s %d of a batch, batch concurrency %d", method, i, batchConcurrency)
+			// Run one at a time, the first call is answered. Run at once, the calls that pass the limit depend on
+			// timing, and all of them can, while the others still keep their traces.
+			if batchConcurrency == 1 {
+				require.NoError(t, batch[0].Error, "first %s of a batch, batch concurrency %d", method, batchConcurrency)
 			}
+			held := 0
+			for i := range batch {
+				if batch[i].Error != nil {
+					require.EqualError(t, batch[i].Error, limitErr, "%s %d of a batch, batch concurrency %d", method, i, batchConcurrency)
+				}
+				held += len(answers[i])
+			}
+			require.LessOrEqual(t, held, limit, "answers of a %s batch, batch concurrency %d", method, batchConcurrency)
 		}
+		// The batch puts each answer in place of what its call reserved, so answers that fit are all given.
+		var one json.RawMessage
+		require.NoError(t, client.CallContext(t.Context(), &one, "trace_transaction", c.smalls[0]))
+		fit := newTraceLimitAPI(c.m, 4*len(one))
+		fitServer := rpc.NewServer(batchConcurrency, false, false, false, log.New(), 100)
+		require.NoError(t, fitServer.RegisterName("trace", fit))
+		fitHTTP := httptest.NewServer(fitServer)
+		fitClient, err := rpc.DialHTTP(fitHTTP.URL, log.New())
+		require.NoError(t, err)
+		batch := make([]rpc.BatchElem, 3)
+		for i := range batch {
+			batch[i] = rpc.BatchElem{Method: "trace_transaction", Args: []any{c.smalls[0]}, Result: &answer}
+		}
+		require.NoError(t, fitClient.BatchCallContext(t.Context(), batch))
+		for i := range batch {
+			require.NoError(t, batch[i].Error, "call %d of a batch within the limit, batch concurrency %d", i, batchConcurrency)
+		}
+		fitClient.Close()
+		fitHTTP.Close()
 		client.Close()
 		httpServer.Close()
 	}
 }
 
-// A request in a batch stops keeping traces once they and the answers the batch already holds pass the limit.
-func TestTraceBudgetCountsHeldAnswers(t *testing.T) {
+// The requests of a batch reserve what they keep in the bytes the batch holds, so together they stay within the
+// limit. A reserve past it reserves nothing and fails its request for good, and hold gives back what a request no
+// longer keeps.
+func TestTraceBudgetReservesInBatch(t *testing.T) {
 	held := new(atomic.Int64)
-	budget := &traceBudget{limit: 100, held: held}
-	require.True(t, budget.reserve(60))
-	held.Store(40)
-	require.False(t, budget.exceeded())
-	require.False(t, budget.reserve(1))
-	require.True(t, budget.exceeded())
+	batchBudget := func() *traceBudget { return &traceBudget{used: new(atomic.Int64), limit: 100, held: held} }
+	a, b := batchBudget(), batchBudget()
+	require.True(t, a.reserve(60))
+	require.True(t, b.reserve(30))
+	require.False(t, b.reserve(20))
+	require.Equal(t, int64(90), held.Load())
+	require.Equal(t, int64(30), b.used.Load())
+	require.True(t, b.exceeded())
+	require.False(t, a.exceeded())
+	require.True(t, a.reserve(10))
+	require.False(t, a.exceeded())
+	held.Add(10 - b.used.Load()) // the batch puts b's answer, an error of 10 bytes, in place of what b reserved
+	require.False(t, b.reserve(1))
+	a.hold(5)
+	require.Equal(t, int64(5), a.used.Load())
+	require.Equal(t, int64(15), held.Load())
 }
 
 // Every trace_* method and ots_traceTransaction waits for one of the --rpc.trace.concurrency slots before it opens the

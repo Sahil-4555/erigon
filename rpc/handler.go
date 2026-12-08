@@ -197,12 +197,10 @@ var inOrderMethods = map[string]struct{}{
 }
 
 // hasInOrderCall also counts subscribe calls, each of which adds to the batch's notifiers that
-// two goroutines must not append to at once, and unsubscribe calls. It counts trace calls too: those of
-// a batch share one trace slot and one --rpc.trace.limit, which each call counts from the answers before it.
+// two goroutines must not append to at once, and unsubscribe calls.
 func hasInOrderCall(calls []*jsonrpcMessage) bool {
 	for _, msg := range calls {
-		if _, ok := inOrderMethods[msg.Method]; ok || msg.isSubscribe() || msg.isUnsubscribe() || strings.HasPrefix(msg.Method, "engine_") ||
-			isTraceCall(msg) {
+		if _, ok := inOrderMethods[msg.Method]; ok || msg.isSubscribe() || msg.isUnsubscribe() || strings.HasPrefix(msg.Method, "engine_") {
 			return true
 		}
 	}
@@ -216,7 +214,8 @@ func isTraceCall(msg *jsonrpcMessage) bool {
 	return strings.HasPrefix(msg.Method, "trace_") || msg.Method == "ots_traceTransaction"
 }
 
-// answerBatchCall runs one call of a batch and returns its answer, or nil when it needs none.
+// answerBatchCall runs one call of a batch and returns its answer, or nil when it needs none. In a batch with a trace
+// call, it adds the answer to the bytes the batch holds, in place of what a trace call reserved there.
 func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 	select {
 	case <-cp.ctx.Done():
@@ -224,20 +223,30 @@ func (h *handler) answerBatchCall(cp *callProc, msg *jsonrpcMessage) []byte {
 	default:
 	}
 
+	answer, _ := cp.ctx.Value(bufferedAnswerKey{}).(bufferedAnswer)
+	call := cp
+	if answer.held != nil && isTraceCall(msg) {
+		answer.reserved = new(atomic.Int64)
+		call = &callProc{ctx: context.WithValue(cp.ctx, bufferedAnswerKey{}, answer)}
+	}
 	// A non-nil res is an error answer that still has to be written. On nil the answer
 	// is already in the stream, or the message needs none.
 	buf := bytes.NewBuffer(nil)
 	stream := jsonstream.Get(buf)
 	defer jsonstream.Put(stream)
-	if res := h.handleCallMsg(cp, msg, stream); res != nil {
+	if res := h.handleCallMsg(call, msg, stream); res != nil {
 		res.writeTo(stream)
 	}
 	_ = stream.Flush()
+	if answer.held != nil {
+		size := int64(buf.Len())
+		if answer.reserved != nil {
+			size -= answer.reserved.Load()
+		}
+		answer.held.Add(size)
+	}
 	if buf.Len() == 0 {
 		return nil
-	}
-	if held, _ := BufferedAnswer(cp.ctx); held != nil {
-		held.Add(int64(buf.Len()))
 	}
 	return buf.Bytes()
 }
