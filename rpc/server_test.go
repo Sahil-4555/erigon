@@ -256,15 +256,18 @@ func TestTakeUntilAnswered(t *testing.T) {
 	answers := bufio.NewReader(clientConn)
 	require.NoError(t, clientConn.SetDeadline(time.Now().Add(5*time.Second)))
 
-	// The pipe holds no answer that is not read, so the method has returned while its answer waits to be written.
+	// The pipe holds no answer that is not read: once the first byte of the answer is read, the method has returned and
+	// the rest of its answer waits to be written.
 	_, err := io.WriteString(clientConn, `{"jsonrpc":"2.0","id":1,"method":"trace_take"}`+"\n")
 	require.NoError(t, err)
 	<-svc.taken
-	time.Sleep(50 * time.Millisecond)
+	first := make([]byte, 1)
+	_, err = io.ReadFull(clientConn, first)
+	require.NoError(t, err)
 	require.Len(t, svc.sem, 1)
 	answer, err := answers.ReadString('\n')
 	require.NoError(t, err)
-	require.JSONEq(t, `{"jsonrpc":"2.0","id":1,"result":1}`, answer)
+	require.JSONEq(t, `{"jsonrpc":"2.0","id":1,"result":1}`, string(first)+answer)
 	require.Eventually(t, func() bool { return len(svc.sem) == 0 }, 5*time.Second, time.Millisecond)
 
 	// With one token, a second call of the batch would wait forever unless the calls share it.
