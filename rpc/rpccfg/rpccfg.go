@@ -97,7 +97,7 @@ func traceConcurrency(procs int, memory uint64, limit int) int {
 	if limit <= 0 {
 		limit = DefaultTraceLimit
 	}
-	return min(n, max(int(memory/(4*uint64(limit))), 1))
+	return min(n, max(int(memory/4/uint64(limit)), 1))
 }
 
 // EthApiConfig defines the configurable parameters for EthAPI

@@ -17,6 +17,7 @@
 package rpccfg
 
 import (
+	"math"
 	"runtime"
 	"testing"
 
@@ -44,6 +45,8 @@ func TestDefaultTraceConcurrency(t *testing.T) {
 		{procs: 64, memory: 64 * gib, limit: 2 * gib, want: 8},
 		{procs: 64, memory: 64 * gib, limit: 128 << 20, want: 62},
 		{procs: 64, memory: 16 * gib, limit: 0, want: 8},
+		{procs: 64, memory: 64 * gib, limit: 1<<62 + 1, want: 1},
+		{procs: 64, memory: 64 * gib, limit: math.MaxInt64, want: 1},
 	} {
 		require.Equal(t, c.want, traceConcurrency(c.procs, c.memory, c.limit), "%d procs, %d bytes, limit %d", c.procs, c.memory, c.limit)
 	}
