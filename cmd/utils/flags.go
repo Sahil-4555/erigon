@@ -457,12 +457,12 @@ var (
 	}
 	RpcTraceLimit = cli.IntFlag{
 		Name:  "rpc.trace.limit",
-		Usage: "Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; in a batch, the answers already held count too; a request past it gets an error. A block's traces grow with its gas. 0 = no limit",
+		Usage: "Maximum bytes of traces one trace_* or ots_traceTransaction request may hold in memory, counted about as they encode; a batch shares one limit with the answers it holds; a request past it gets an error. A block's traces grow with its gas. 0 = no limit",
 		Value: rpccfg.DefaultTraceLimit,
 	}
 	RpcTraceConcurrency = cli.IntFlag{
 		Name:  "rpc.trace.concurrency",
-		Usage: "Maximum number of trace_* and ots_traceTransaction requests traced at once, on every transport. The others wait up to --rpc.evmtimeout, once per batch, then get -32005 (server overloaded). A request keeps its slot until its answer is written (a single streamed HTTP call: all but the last 256 KB), so a client that does not read keeps it until the write times out. The calls of a batch share one slot and run one at a time, so the traces held stay under this number times --rpc.trace.limit. Default: the cores less two, at least two, at most one per 2 GiB of memory. 0 = no limit",
+		Usage: "Maximum number of trace_* and ots_traceTransaction requests traced at once, on every transport. The others wait up to --rpc.evmtimeout, once per batch, then get -32005 (server overloaded). A request keeps its slot until its answer is written (a single streamed HTTP call: all but the last 256 KB), so a client that does not read keeps it until the write times out. The calls of a batch share one slot and one --rpc.trace.limit, so the traces held stay under this number times --rpc.trace.limit. Default: the cores less two, at least two, at most one per 2 GiB of memory. 0 = no limit",
 		Value: rpccfg.DefaultTraceConcurrency(),
 	}
 	HTTPTraceFlag = cli.BoolFlag{
