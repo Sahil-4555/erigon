@@ -294,19 +294,23 @@ func TestTraceLimitHeldAnswer(t *testing.T) {
 	var answer json.RawMessage
 	require.NoError(t, client.CallContext(t.Context(), &answer, "trace_transaction", c.smalls[1]), "one HTTP call")
 	for _, batchConcurrency := range []uint{1, 2, 4} {
+		api := newTraceLimitAPI(c.m, limit)
 		server := rpc.NewServer(batchConcurrency, false, false, false, log.New(), 100)
-		require.NoError(t, server.RegisterName("trace", newTraceLimitAPI(c.m, limit)))
+		require.NoError(t, server.RegisterName("trace", api))
+		require.NoError(t, server.RegisterName("ots", NewOtterscanAPI(api.BaseAPI, c.m.DB, 25)))
 		httpServer := httptest.NewServer(server)
 		client, err := rpc.DialHTTP(httpServer.URL, log.New())
 		require.NoError(t, err)
-		batch := make([]rpc.BatchElem, 4)
-		for i := range batch {
-			batch[i] = rpc.BatchElem{Method: "trace_transaction", Args: []any{c.smalls[i%2]}, Result: &answer}
-		}
-		require.NoError(t, client.BatchCallContext(t.Context(), batch))
-		require.NoError(t, batch[0].Error, "first call of a batch, batch concurrency %d", batchConcurrency)
-		for i := 1; i < len(batch); i++ {
-			require.EqualError(t, batch[i].Error, limitErr, "call %d of a batch, batch concurrency %d", i, batchConcurrency)
+		for _, method := range []string{"trace_transaction", "ots_traceTransaction"} {
+			batch := make([]rpc.BatchElem, 4)
+			for i := range batch {
+				batch[i] = rpc.BatchElem{Method: method, Args: []any{c.smalls[i%2]}, Result: &answer}
+			}
+			require.NoError(t, client.BatchCallContext(t.Context(), batch))
+			require.NoError(t, batch[0].Error, "first %s of a batch, batch concurrency %d", method, batchConcurrency)
+			for i := 1; i < len(batch); i++ {
+				require.EqualError(t, batch[i].Error, limitErr, "%s %d of a batch, batch concurrency %d", method, i, batchConcurrency)
+			}
 		}
 		client.Close()
 		httpServer.Close()
