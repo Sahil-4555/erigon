@@ -885,8 +885,12 @@ func (s *simulator) simulateBlock(
 	if !ok {
 		return nil, nil, errors.New("rules engine reader does not support full rules.Engine")
 	}
-	// System calls run in the block context of the calls, with its overrides and blob base fee.
-	systemCallCustom := func(contract accounts.Address, data []byte, ts *state.TransactionState, _ *types.Header, constCall bool) ([]byte, error) {
+	// System calls run in the block context of the calls, with its overrides and blob base fee. A call in the context of
+	// another block, as AuRa runs its gas limit contract in the parent's, gets that block's context, as on import.
+	systemCallCustom := func(contract accounts.Address, data []byte, ts *state.TransactionState, h *types.Header, constCall bool) ([]byte, error) {
+		if h != nil && h.Number != header.Number {
+			return protocol.SysCallContract(contract, data, s.chainConfig, ts, h, engine, constCall, vmConfig, blockCtx.GetHash)
+		}
 		return protocol.SysCallContractWithBlockContext(contract, data, s.chainConfig, ts, blockCtx, constCall, vmConfig)
 	}
 	chainReader := &simulatedChainReader{
